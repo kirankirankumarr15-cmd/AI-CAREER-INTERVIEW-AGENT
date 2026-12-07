@@ -23,6 +23,8 @@ import { createClient } from '@/utils/supabase/server';
 import { getAuthenticatedUser } from '@/lib/auth/serverAuth';
 import { practiceDb } from '@/lib/db/nodeDb';
 import { evaluateAnswerIntelligently, computeAdaptiveNextQuestion } from '@/lib/ai/interview-intelligence';
+import { decideAdaptiveDifficulty, getTopicPerformanceSummary, normalizeTopic } from '@/lib/ai/adaptive-engine';
+import { buildKnowledgeContext, retrieveKnowledge } from '@/lib/rag/knowledgeBase';
 
 const TurnSchema = z.object({
   sessionId: z.string().min(1),
@@ -40,6 +42,12 @@ const TurnSchema = z.object({
   experienceLevel: z.string().optional(),
   panelInterviewerName: z.string().optional(),
   isFirstTimerMode: z.boolean().optional().default(false),
+  difficultyPolicy: z.enum(['FIXED', 'ADAPTIVE', 'CHALLENGE']).optional(),
+  conversationHistory: z.array(z.object({
+    role: z.enum(['ai', 'user']),
+    text: z.string().max(5000),
+    category: z.string().optional(),
+  })).max(30).optional().default([]),
   profile: z.object({
     id: z.string(),
     fullName: z.string(),
@@ -67,16 +75,41 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Invalid request', details: parsed.error.flatten() }, { status: 400 });
     }
 
+    const studentAnswer = parsed.data.studentAnswer.trim();
+    if (studentAnswer.split(/\s+/).filter(Boolean).length < 2) {
+      return NextResponse.json({
+        error: 'The answer is too short to evaluate. Finish speaking, or type a complete answer, then submit.',
+      }, { status: 400 });
+    }
+
     const {
-      sessionId, turnIndex, totalTurns, studentAnswer,
+      sessionId, turnIndex, totalTurns,
       lastQuestion, lastQuestionCategory, lastQuestionId,
       interviewType, difficulty, mode, targetRole,
       companyName, experienceLevel, panelInterviewerName, isFirstTimerMode,
-      profile, projects,
+      profile, projects, conversationHistory,
     } = parsed.data;
 
     const authUser = await getAuthenticatedUser();
     const userId = authUser?.id || profile.id || 'student-demo';
+
+    // Backend state guard: do not accept turns for completed/expired sessions
+    let sessionRow: any = null;
+    try {
+      sessionRow = practiceDb.getInterviewSession(sessionId);
+      if (sessionRow) {
+        if (authUser?.id && sessionRow.userId && sessionRow.userId !== authUser.id && sessionRow.userId !== 'student-demo') {
+          return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+        }
+        if (sessionRow.status === 'Completed' || sessionRow.dialogState === 'COMPLETED') {
+          return NextResponse.json({ error: 'Interview session is already completed', dialogState: 'COMPLETED' }, { status: 409 });
+        }
+        if (sessionRow.deadlineAt && Date.now() > new Date(sessionRow.deadlineAt).getTime()) {
+          practiceDb.updateInterviewSession(sessionId, { status: 'Completed', dialogState: 'COMPLETED', completedAt: new Date().toISOString() });
+          return NextResponse.json({ error: 'Interview time has expired', dialogState: 'COMPLETED' }, { status: 409 });
+        }
+      }
+    } catch {}
 
     // 1. Load memory & past turns from SQLite / Supabase
     let topicsAsked: string[] = [lastQuestionCategory];
@@ -92,16 +125,73 @@ export async function POST(req: Request) {
       }
     } catch {}
 
-    // 2. Intelligent Multi-Rubric Evaluation (Technical accuracy, Relevance, Communication, Structure, Problem-solving)
+    // 2. Retrieve relevant knowledge (RAG) - non-blocking on failure
+    let knowledgeContext = '';
+    let knowledgeSources: any[] = [];
+    try {
+      const ragQuery = `${targetRole} ${interviewType} ${lastQuestionCategory} ${lastQuestion} ${companyName || ''}`.trim();
+      const rag = await retrieveKnowledge({
+        query: ragQuery,
+        filters: {
+          jobRole: targetRole,
+          company: companyName || undefined,
+          topic: lastQuestionCategory || undefined,
+        },
+        matchCount: 4,
+        minSimilarity: 0.4,
+      });
+      knowledgeSources = rag.results || [];
+      knowledgeContext = buildKnowledgeContext(knowledgeSources);
+      // fallback: if strict filters returned nothing, try semantic-only
+      if (!knowledgeContext) {
+        const rag2 = await retrieveKnowledge({ query: ragQuery, matchCount: 4, minSimilarity: 0.4 });
+        knowledgeSources = rag2.results || [];
+        knowledgeContext = buildKnowledgeContext(knowledgeSources);
+      }
+    } catch (ragErr) {
+      console.warn('[InterviewTurn] RAG retrieval warning:', ragErr);
+    }
+
+    // 3. Intelligent Multi-Rubric Evaluation (Technical accuracy, Relevance, Communication, Structure, Problem-solving)
     const evaluation = await evaluateAnswerIntelligently({
       questionText: lastQuestion,
       category: lastQuestionCategory,
       studentAnswer,
       difficulty,
       targetRole,
+      knowledgeContext,
     });
 
-    // 3. Adaptive Question Progression Engine
+    // 3. Backend-controlled adaptive difficulty decision
+    const sessionDifficulty = (sessionRow?.difficulty || difficulty) as 'Beginner' | 'Intermediate' | 'Advanced';
+    const sessionPolicy = (parsed.data.difficultyPolicy || sessionRow?.difficultyPolicy || 'ADAPTIVE') as 'FIXED' | 'ADAPTIVE' | 'CHALLENGE';
+    const topic = normalizeTopic(lastQuestionCategory);
+    try {
+      practiceDb.recordTopicPerformance({ userId, sessionId, topic, score: evaluation.overallScore });
+    } catch {}
+    const difficultyDecision = decideAdaptiveDifficulty({
+      userId,
+      sessionId,
+      topic,
+      currentDifficulty: sessionDifficulty,
+      policy: sessionPolicy,
+      latestEvaluationScore: evaluation.overallScore,
+      evaluationConfidence: (evaluation as any).evaluationConfidence,
+      askedCountForTopic: turnIndex + 1,
+    });
+    if (difficultyDecision.changed) {
+      try {
+        practiceDb.recordDifficultyChange({
+          sessionId, userId, topic,
+          previousDifficulty: difficultyDecision.previousDifficulty,
+          nextDifficulty: difficultyDecision.nextDifficulty,
+          reason: difficultyDecision.reason,
+          questionNumber: turnIndex + 1,
+        });
+      } catch {}
+    }
+
+    // 4. Adaptive Question Progression Engine (uses backend-decided difficulty)
     const adaptiveResult = await computeAdaptiveNextQuestion({
       sessionId,
       turnIndex,
@@ -109,16 +199,23 @@ export async function POST(req: Request) {
       targetRole,
       interviewType,
       companyName,
-      currentDifficulty: difficulty,
+      currentDifficulty: difficultyDecision.nextDifficulty,
       lastQuestion,
       lastQuestionCategory,
       studentAnswer,
       questionsAsked,
       evaluation,
+      knowledgeContext,
+      conversationHistory,
     });
 
-    // 4. Save current turn to SQLite
+    // 4. Save current turn to SQLite + conversational memory
     const currentTurnId = `turn_${sessionId}_${turnIndex}`;
+    const nextQuestionNumber = turnIndex + 2;
+    const updatedQuestionsAsked = Array.from(new Set([...questionsAsked, adaptiveResult.nextQuestionText].filter(Boolean)));
+    const updatedTopicsCovered = Array.from(new Set([...topicsAsked, adaptiveResult.category].filter(Boolean)));
+    const nextDialogState = adaptiveResult.isInterviewComplete ? 'COMPLETED' : 'ASKING_QUESTION';
+
     try {
       practiceDb.saveInterviewTurn({
         id: currentTurnId,
@@ -132,6 +229,15 @@ export async function POST(req: Request) {
         evaluation,
       });
 
+      practiceDb.saveInterviewMessage({
+        sessionId,
+        userId,
+        speaker: 'user',
+        message: studentAnswer,
+        questionNumber: turnIndex + 1,
+        metadata: { turnIndex, category: lastQuestionCategory },
+      });
+
       // Record next adaptive question if interview continues
       if (!adaptiveResult.isInterviewComplete) {
         practiceDb.saveInterviewTurn({
@@ -141,6 +247,34 @@ export async function POST(req: Request) {
           turnIndex: turnIndex + 1,
           questionText: adaptiveResult.nextQuestionText,
           category: adaptiveResult.category,
+        });
+        practiceDb.saveInterviewMessage({
+          sessionId,
+          userId,
+          speaker: 'ai',
+          message: adaptiveResult.nextQuestionText,
+          questionNumber: nextQuestionNumber,
+          metadata: { turnIndex: turnIndex + 1, category: adaptiveResult.category, action: 'ASK_QUESTION' },
+        });
+      }
+
+      practiceDb.updateInterviewSession(sessionId, {
+        status: adaptiveResult.isInterviewComplete ? 'Completed' : 'In Progress',
+        difficulty: difficultyDecision.nextDifficulty,
+        dialogState: nextDialogState,
+        currentQuestionNumber: adaptiveResult.isInterviewComplete ? nextQuestionNumber - 1 : nextQuestionNumber,
+        currentQuestion: adaptiveResult.nextQuestionText,
+        questionsAsked: updatedQuestionsAsked,
+        topicsCovered: updatedTopicsCovered,
+        lastEvaluation: evaluation,
+        completedAt: adaptiveResult.isInterviewComplete ? new Date().toISOString() : undefined,
+      });
+      if (!adaptiveResult.isInterviewComplete) {
+        practiceDb.recordQuestionHistory({
+          sessionId, userId, questionNumber: nextQuestionNumber,
+          questionText: adaptiveResult.nextQuestionText,
+          topic: adaptiveResult.category, difficulty: difficultyDecision.nextDifficulty,
+          source: 'gemini',
         });
       }
     } catch (dbErr) {
@@ -206,7 +340,41 @@ export async function POST(req: Request) {
       });
     } catch {}
 
+    const topicSummary = getTopicPerformanceSummary(userId, sessionId);
+    const adaptivePayload = {
+      policy: sessionPolicy,
+      currentDifficulty: difficultyDecision.nextDifficulty,
+      previousDifficulty: difficultyDecision.previousDifficulty,
+      difficultyChanged: difficultyDecision.changed,
+      difficultyReason: difficultyDecision.reason,
+      cooldownActive: difficultyDecision.cooldownActive,
+      topic: difficultyDecision.topic,
+      topicAverage: difficultyDecision.topicAverage,
+      recentTopicScores: difficultyDecision.recentScores,
+      strongTopics: topicSummary.strongTopics,
+      weakTopics: topicSummary.weakTopics,
+      topicPerformance: topicSummary.topics.slice(0, 12),
+    };
+
+    if (!adaptiveResult.nextQuestionText || adaptiveResult.nextQuestionText.trim().length < 8) {
+      return NextResponse.json({
+        error: 'The interviewer could not form the next question. Your answer is saved on screen — press Submit answer to retry.',
+      }, { status: 502 });
+    }
+
+    const conversation = {
+      acknowledgment: adaptiveResult.acknowledgment,
+      answer_analysis: adaptiveResult.answerAnalysis,
+      score: evaluation.overallScore,
+      feedback: adaptiveResult.feedback,
+      next_question: adaptiveResult.nextQuestionText,
+      difficulty: adaptiveResult.difficultyLabel,
+      conversation_complete: adaptiveResult.isInterviewComplete,
+      spoken_text: adaptiveResult.spokenText,
+    };
+
     return NextResponse.json({
+      conversation,
       next: {
         questionText: adaptiveResult.nextQuestionText,
         category: adaptiveResult.category,
@@ -230,10 +398,29 @@ export async function POST(req: Request) {
         currentDifficulty: adaptiveResult.currentDifficulty,
       },
       memory: {
-        topicsAsked: [...topicsAsked, adaptiveResult.category],
+        topicsAsked: updatedTopicsCovered,
+        questionsAsked: updatedQuestionsAsked,
         weakAreasDetected: evaluation.isStruggling ? [...weakAreasDetected, lastQuestionCategory] : weakAreasDetected,
         strongAreasDetected: evaluation.isExcelling ? [...strongAreasDetected, lastQuestionCategory] : strongAreasDetected,
         totalTurns: turnIndex + 1,
+      },
+      dialogState: nextDialogState,
+      interviewStatus: adaptiveResult.isInterviewComplete ? 'COMPLETED' : 'IN_PROGRESS',
+      structuredResponse: {
+        action: adaptiveResult.isInterviewComplete ? 'COMPLETE' : 'ASK_QUESTION',
+        message: adaptiveResult.nextQuestionText,
+        topic: adaptiveResult.category,
+        difficulty: adaptiveResult.currentDifficulty.toUpperCase(),
+        question_number: adaptiveResult.isInterviewComplete ? turnIndex + 1 : nextQuestionNumber,
+        follow_up_required: evaluation.isStruggling || evaluation.isExcelling,
+        interview_status: adaptiveResult.isInterviewComplete ? 'COMPLETED' : 'IN_PROGRESS',
+      },
+      adaptive: adaptivePayload,
+      rag: {
+        used: knowledgeSources.length > 0,
+        sources: knowledgeSources.slice(0, 4).map((s: any) => ({
+          documentTitle: s.documentTitle, topic: s.topic, category: s.category, sourceUrl: s.sourceUrl, similarity: s.similarity,
+        })),
       },
     });
   } catch (err) {

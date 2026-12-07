@@ -51,6 +51,29 @@ interface ConversationEntry {
   category?: string;
 }
 
+type InterviewFlowState =
+  | 'IDLE'
+  | 'ASKING_QUESTION'
+  | 'SPEAKING'
+  | 'LISTENING'
+  | 'PROCESSING_ANSWER'
+  | 'GENERATING_RESPONSE'
+  | 'RESPONDING'
+  | 'WAITING_FOR_NEXT_ANSWER'
+  | 'INTERVIEW_COMPLETED';
+
+const FLOW_STATE_LABELS: Record<InterviewFlowState, string> = {
+  IDLE: 'Ready to start interview',
+  ASKING_QUESTION: 'AI Interviewer is speaking...',
+  SPEAKING: 'AI Interviewer is speaking...',
+  LISTENING: 'Listening to your answer...',
+  PROCESSING_ANSWER: 'Analyzing your response...',
+  GENERATING_RESPONSE: 'Preparing your next question...',
+  RESPONDING: 'AI Interviewer is speaking...',
+  WAITING_FOR_NEXT_ANSWER: 'Listening to your answer...',
+  INTERVIEW_COMPLETED: 'Interview completed',
+};
+
 interface RunningPerformance {
   overallScore: number;
   communication: number;
@@ -82,6 +105,7 @@ export default function InterviewRoomPage() {
     experienceLevel,
     technicalSubject,
     durationMinutes = 15,
+    difficultyPolicy = 'ADAPTIVE',
     setAiSpeaking,
     setListening,
     setProcessing,
@@ -128,6 +152,7 @@ export default function InterviewRoomPage() {
     ],
     answeredTurnsCount: 0,
   });
+  const [adaptiveInfo, setAdaptiveInfo] = useState<any>(null);
 
   // ─── Server-Authoritative Timer ─────────────────────────────────────────────
   const totalDurationSeconds = durationMinutes * 60;
@@ -140,72 +165,129 @@ export default function InterviewRoomPage() {
   const [showTextInput, setShowTextInput] = useState(false);
   const [typedAnswer, setTypedAnswer] = useState('');
   const [liveTranscript, setLiveTranscript] = useState('');
+  const [micStatusMessage, setMicStatusMessage] = useState<string | null>(null);
+  const [lastAcknowledgment, setLastAcknowledgment] = useState<string | null>(null);
+  const [lastFeedback, setLastFeedback] = useState<string | null>(null);
+  const [failedAnswerDraft, setFailedAnswerDraft] = useState<string | null>(null);
   const [conversationHistory, setConversationHistory] = useState<ConversationEntry[]>([]);
   const [silenceTimer, setSilenceTimer] = useState<ReturnType<typeof setTimeout> | null>(null);
-  const [aiState, setAiState] = useState<'waiting' | 'speaking' | 'listening' | 'processing' | 'generating' | 'complete'>('waiting');
+  const [flowState, setFlowState] = useState<InterviewFlowState>('IDLE');
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const textInputRef = useRef<HTMLTextAreaElement>(null);
+  const flowStateRef = useRef<InterviewFlowState>('IDLE');
+  const isCompleteRef = useRef(false);
+  const isMutedRef = useRef(false);
+  const micCheckedRef = useRef(false);
 
-  // ─── Sync AI State with Flags ───────────────────────────────────────────────
   useEffect(() => {
-    if (isComplete) {
-      setAiState('complete');
-    } else if (isProcessing) {
-      setAiState(turnIndex > 0 ? 'generating' : 'processing');
-    } else if (isAiSpeaking) {
-      setAiState('speaking');
-    } else if (isListening) {
-      setAiState('listening');
-    } else {
-      setAiState('waiting');
-    }
-  }, [isComplete, isProcessing, isAiSpeaking, isListening, turnIndex]);
+    flowStateRef.current = flowState;
+  }, [flowState]);
 
-  // ─── Speak via TTS with animated waveform ───────────────────────────────────
+  useEffect(() => {
+    isCompleteRef.current = isComplete;
+  }, [isComplete]);
+
+  useEffect(() => {
+    isMutedRef.current = isMuted;
+  }, [isMuted]);
+
+  // ─── Real-time Voice Capture (STT) ──────────────────────────────────────────
+  const startVoiceCapture = useCallback(async () => {
+    if (isCompleteRef.current) return;
+    if (!sttEngine.isSupported()) {
+      setMicStatusMessage('Speech recognition is not supported in this browser. Please type your answer below.');
+      setShowTextInput(true);
+      setListening(false);
+      setFlowState('WAITING_FOR_NEXT_ANSWER');
+      return;
+    }
+
+    if (!micCheckedRef.current) {
+      const micCheck = await sttEngine.checkMicrophoneAvailability();
+      micCheckedRef.current = true;
+      if (!micCheck.available) {
+        setMicStatusMessage(micCheck.error || 'Microphone unavailable. Please type your answer below.');
+        setShowTextInput(true);
+        setListening(false);
+        setFlowState('WAITING_FOR_NEXT_ANSWER');
+        return;
+      }
+    }
+
+    setMicStatusMessage(null);
+    ttsEngine.stop();
+    setAiSpeaking(false);
+    setFlowState('LISTENING');
+    setListening(true);
+
+    sttEngine.start(
+      (text: string) => {
+        setLiveTranscript(text);
+        setTypedAnswer(text);
+      },
+      (err: string) => {
+        console.warn('[STT] Speech recognition notice:', err);
+        setMicStatusMessage(err);
+        setShowTextInput(true);
+        setListening(false);
+        setFlowState('WAITING_FOR_NEXT_ANSWER');
+      },
+      {
+        onStateChange: (listening) => {
+          setListening(listening);
+        },
+      }
+    );
+  }, [setListening, setAiSpeaking]);
+
+  // ─── Speak via TTS with animated waveform & automatic STT handoff ───────────
   const speakMessage = useCallback(
-    (text: string) => {
-      if (isMuted) return;
+    (text: string, initialState: 'ASKING_QUESTION' | 'RESPONDING' = 'ASKING_QUESTION', onAfterSpeak?: () => void) => {
+      const clean = (text || '').trim();
+      if (!clean) return;
+
+      // Never overlap microphone with AI speech
+      sttEngine.stop();
+      setListening(false);
+
+      if (isMutedRef.current) {
+        setAiSpeaking(false);
+        if (onAfterSpeak) {
+          onAfterSpeak();
+        } else if (!isCompleteRef.current) {
+          startVoiceCapture();
+        }
+        return;
+      }
+
+      setFlowState(initialState);
       ttsEngine.speak(
-        text,
+        clean,
         () => {
           setAiSpeaking(true);
+          setFlowState('SPEAKING');
         },
         () => {
           setAiSpeaking(false);
-          // Auto-activate microphone when AI finishes asking the question
-          if (!showTextInput && sttEngine.isSupported()) {
+          if (onAfterSpeak) {
+            onAfterSpeak();
+          } else if (!isCompleteRef.current) {
             startVoiceCapture();
           }
         }
       );
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [isMuted, showTextInput]
+    [setAiSpeaking, setListening, startVoiceCapture]
   );
-
-  // ─── Real-time Voice Capture (STT) ──────────────────────────────────────────
-  const startVoiceCapture = useCallback(() => {
-    if (!sttEngine.isSupported()) {
-      setShowTextInput(true);
-      return;
-    }
-    setListening(true);
-    sttEngine.start(
-      (text: string) => {
-        setLiveTranscript(text);
-      },
-      (err: string) => {
-        console.warn('[STT] Speech recognition notice:', err);
-        setListening(false);
-      }
-    );
-  }, [setListening]);
 
   const stopVoiceCapture = useCallback(() => {
     sttEngine.stop();
     setListening(false);
-  }, [setListening]);
+    if (!isCompleteRef.current && !isProcessing && !isAiSpeaking) {
+      setFlowState('WAITING_FOR_NEXT_ANSWER');
+    }
+  }, [setListening, isProcessing, isAiSpeaking]);
 
   const toggleMicrophone = useCallback(() => {
     if (isListening) {
@@ -230,11 +312,12 @@ export default function InterviewRoomPage() {
     setSilenceTimer(t);
   }, [silenceTimer, isProcessing, isComplete, speakMessage]);
 
-  // ─── Start Session API ──────────────────────────────────────────────────────
+  // ─── Start / Resume Session API ─────────────────────────────────────────────
   useEffect(() => {
     let cancelled = false;
     let timerInterval: ReturnType<typeof setInterval> | null = null;
     let authoritativeDeadline = Date.now() + totalDurationSeconds * 1000;
+    const SESSION_KEY = 'prism_active_interview_session_id';
 
     const startTimerCountdown = (deadlineMs: number) => {
       authoritativeDeadline = deadlineMs;
@@ -251,11 +334,63 @@ export default function InterviewRoomPage() {
       }, 1000);
     };
 
+    const hydrateFromSession = (payload: any) => {
+      const sess = payload.session;
+      const msgs = Array.isArray(payload.messages) ? payload.messages : [];
+      const turns = Array.isArray(payload.turns) ? payload.turns : [];
+      const history: ConversationEntry[] = msgs.length > 0
+        ? msgs.filter((m: any) => m.speaker === 'ai' || m.speaker === 'user').map((m: any) => ({
+            role: m.speaker === 'ai' ? 'ai' : 'user',
+            text: m.message,
+            category: m.metadata?.category,
+          }))
+        : turns.flatMap((t: any) => {
+            const items: ConversationEntry[] = [{ role: 'ai', text: t.questionText, category: t.category }];
+            if (t.studentAnswer) items.push({ role: 'user', text: t.studentAnswer });
+            return items;
+          });
+
+      setSessionId(sess.id);
+      setConversationHistory(history.length > 0 ? history : [{ role: 'ai', text: payload.resume?.lastQuestion || sess.currentQuestion || 'Let us continue the interview.' }]);
+      setTurnIndex(payload.resume?.turnIndex ?? 0);
+      setLastQuestion(payload.resume?.lastQuestion || sess.currentQuestion || '');
+      setLastQuestionCategory(payload.resume?.lastQuestionCategory || 'Introduction');
+
+      if (sess.deadlineAt) startTimerCountdown(new Date(sess.deadlineAt).getTime());
+      else if (payload.resume?.secondsRemaining != null) startTimerCountdown(Date.now() + payload.resume.secondsRemaining * 1000);
+      else startTimerCountdown(Date.now() + totalDurationSeconds * 1000);
+
+      if (sess.lastEvaluation) {
+        // keep minimal running score continuity on resume
+        setRunningScores((prev) => ({ ...prev, answeredTurnsCount: payload.resume?.turnIndex ?? prev.answeredTurnsCount }));
+      }
+    };
+
     const startSession = async () => {
-      setProcessing(true);
+      setFlowState('GENERATING_RESPONSE');
       setSessionError(null);
 
       try {
+        // Attempt resume for refresh resilience
+        const storedId = typeof window !== 'undefined' ? sessionStorage.getItem(SESSION_KEY) : null;
+        if (storedId) {
+          const resumeRes = await fetch(`/api/interview/session?sessionId=${encodeURIComponent(storedId)}`);
+          if (resumeRes.ok) {
+            const resumeData = await resumeRes.json();
+            if (!cancelled && resumeData?.resume?.canResume) {
+              hydrateFromSession(resumeData);
+              const resumeQ = resumeData.resume?.lastQuestion || resumeData.session?.currentQuestion;
+              if (resumeQ) {
+                speakMessage(resumeQ, 'ASKING_QUESTION');
+              } else {
+                setFlowState('WAITING_FOR_NEXT_ANSWER');
+              }
+              return;
+            }
+          }
+          if (typeof window !== 'undefined') sessionStorage.removeItem(SESSION_KEY);
+        }
+
         const res = await fetch('/api/interview/start', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -269,6 +404,7 @@ export default function InterviewRoomPage() {
             totalTurns,
             isFirstTimerMode: false,
             sessionMode: 'solo',
+            difficultyPolicy,
             profile: {
               id: profile.id || 'student-demo',
               fullName: profile.fullName || 'Student',
@@ -304,6 +440,7 @@ export default function InterviewRoomPage() {
         if (cancelled) return;
 
         setSessionId(data.sessionId);
+        if (typeof window !== 'undefined') sessionStorage.setItem(SESSION_KEY, data.sessionId);
         setLastQuestion(data.greeting.questionText);
         setLastQuestionCategory(data.greeting.category || 'Introduction');
 
@@ -316,11 +453,14 @@ export default function InterviewRoomPage() {
         setConversationHistory([
           { role: 'ai', text: data.greeting.questionText, category: data.greeting.category },
         ]);
-        speakMessage(data.greeting.questionText);
+        speakMessage(data.greeting.questionText, 'ASKING_QUESTION');
         scheduleSilenceNudge();
       } catch (err) {
         console.error('[InterviewRoom] Start error:', err);
-        if (!cancelled) setSessionError('Could not connect to PRISM interview intelligence. Please refresh or retry.');
+        if (!cancelled) {
+          setSessionError('Could not connect to PRISM interview intelligence. Please refresh or retry.');
+          setFlowState('IDLE');
+        }
       } finally {
         if (!cancelled) setProcessing(false);
       }
@@ -374,8 +514,10 @@ export default function InterviewRoomPage() {
 
   // ─── Conclude Interview & Generate Comprehensive Evaluation ─────────────────
   const finishInterviewSession = async (history: ConversationEntry[]) => {
+    setProcessing(false);
     setIsFinishing(true);
     setIsComplete(true);
+    setFlowState('INTERVIEW_COMPLETED');
     ttsEngine.stop();
     sttEngine.stop();
     setListening(false);
@@ -400,6 +542,7 @@ export default function InterviewRoomPage() {
         setFinalReport(report);
         if (typeof window !== 'undefined' && report) {
           sessionStorage.setItem('interview_report', JSON.stringify({ sessionId, report }));
+          sessionStorage.removeItem('prism_active_interview_session_id');
         }
       }
     } catch (err) {
@@ -429,16 +572,23 @@ export default function InterviewRoomPage() {
   };
 
   // ─── Submit Student Answer & Progress Turn ──────────────────────────────────
-  const handleSubmitAnswer = async () => {
+  const handleSubmitAnswer = async (overrideAnswer?: string) => {
     if (silenceTimer) clearTimeout(silenceTimer);
 
-    const finalAnswer = (typedAnswer || liveTranscript || '').trim();
-    if (!finalAnswer) return;
+    const finalAnswer = (overrideAnswer ?? (typedAnswer || liveTranscript || '')).trim();
+    if (!finalAnswer || finalAnswer.split(/\s+/).filter(Boolean).length < 2) {
+      setSessionError('Please speak or type a complete answer (at least a few words) before submitting.');
+      return;
+    }
 
+    setSessionError(null);
+    setFailedAnswerDraft(null);
     setProcessing(true);
+    setFlowState('PROCESSING_ANSWER');
     ttsEngine.stop();
     sttEngine.stop();
     setListening(false);
+    setAiSpeaking(false);
 
     const updatedHistory: ConversationEntry[] = [
       ...conversationHistory,
@@ -457,75 +607,105 @@ export default function InterviewRoomPage() {
     }
 
     try {
-      const res = await fetch('/api/interview/turn', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sessionId: sessionId || 'session-local',
-          turnIndex,
-          totalTurns,
-          studentAnswer: finalAnswer,
-          lastQuestion,
-          lastQuestionCategory,
-          lastQuestionId,
-          interviewType: interviewType === 'Resume-based' ? 'Project' : interviewType,
-          difficulty,
-          mode,
-          targetRole: targetRole || profile.targetRole || 'Software Developer (SDE)',
-          companyName: companyName || undefined,
-          experienceLevel: experienceLevel || 'Fresh Graduate',
-          isFirstTimerMode: false,
-          profile: {
-            id: profile.id || 'student-demo',
-            fullName: profile.fullName || 'Student',
-            cgpa: profile.cgpa,
-            college: profile.college || 'PESITM Shivamogga',
-            branch: profile.branch || 'Computer Science & Engineering',
-            targetRole: profile.targetRole,
-          },
-          projects: (projects ?? []).slice(0, 3).map((p) => ({
-            id: p.id,
-            title: p.title,
-            description: p.description,
-            techStack: p.techStack,
-            verificationStatus: p.verificationStatus,
-          })),
-        }),
-      });
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 45000);
+      let res: Response;
+      try {
+        setFlowState('GENERATING_RESPONSE');
+        res = await fetch('/api/interview/turn', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            sessionId: sessionId || 'session-local',
+            turnIndex,
+            totalTurns,
+            studentAnswer: finalAnswer,
+            lastQuestion,
+            lastQuestionCategory,
+            lastQuestionId,
+            interviewType: interviewType === 'Resume-based' ? 'Project' : interviewType,
+            difficulty,
+            mode,
+            targetRole: targetRole || profile.targetRole || 'Software Developer (SDE)',
+            companyName: companyName || undefined,
+            experienceLevel: experienceLevel || 'Fresh Graduate',
+            isFirstTimerMode: false,
+            difficultyPolicy,
+            conversationHistory: updatedHistory.slice(-10),
+            profile: {
+              id: profile.id || 'student-demo',
+              fullName: profile.fullName || 'Student',
+              cgpa: profile.cgpa,
+              college: profile.college || 'PESITM Shivamogga',
+              branch: profile.branch || 'Computer Science & Engineering',
+              targetRole: profile.targetRole,
+            },
+            projects: (projects ?? []).slice(0, 3).map((p) => ({
+              id: p.id,
+              title: p.title,
+              description: p.description,
+              techStack: p.techStack,
+              verificationStatus: p.verificationStatus,
+            })),
+          }),
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
 
       if (!res.ok) {
-        const err = await res.json();
-        setSessionError(err.error || 'Failed to process response.');
+        const err = await res.json().catch(() => ({}));
+        setSessionError(err.error || 'Failed to process response. Your answer is preserved — click Retry or Submit.');
+        setFailedAnswerDraft(finalAnswer);
+        setTypedAnswer(finalAnswer);
+        setShowTextInput(true);
+        setFlowState('WAITING_FOR_NEXT_ANSWER');
         setProcessing(false);
         return;
       }
 
       const data = await res.json();
       const next: TurnOutput = data.next;
+      const conv = data.conversation || {};
 
       // Update Running Real-time Scorecard from live evaluated answer
       if (data.runningScores) {
         setRunningScores(data.runningScores);
       }
+      if (data.adaptive) {
+        setAdaptiveInfo(data.adaptive);
+      }
+
+      if (conv.acknowledgment) setLastAcknowledgment(conv.acknowledgment);
+      if (conv.feedback) setLastFeedback(conv.feedback);
+
+      const spokenResponse = (conv.spoken_text || [conv.acknowledgment, next.questionText].filter(Boolean).join(' ')).trim();
 
       setConversationHistory((prev) => [
         ...prev,
-        { role: 'ai', text: next.questionText, category: next.category },
+        { role: 'ai', text: spokenResponse || next.questionText, category: next.category },
       ]);
       setTurnIndex(nextTurnIndex);
       setLastQuestion(next.questionText);
       setLastQuestionCategory(next.category || 'Technical');
-      setLastQuestionId(next.questionText);
-      speakMessage(next.questionText);
+      setLastQuestionId((next as { questionId?: string }).questionId || next.questionText);
 
-      if (next.isInterviewComplete) {
-        finishInterviewSession(updatedHistory);
+      if (next.isInterviewComplete || conv.conversation_complete) {
+        speakMessage(spokenResponse || next.questionText, 'RESPONDING', () => {
+          finishInterviewSession(updatedHistory);
+        });
       } else {
+        speakMessage(spokenResponse || next.questionText, 'RESPONDING');
         scheduleSilenceNudge();
       }
     } catch (err) {
       console.error('[InterviewRoom] Turn error:', err);
-      setSessionError('Network error connecting to interview intelligence. Please re-submit.');
+      setSessionError('Network error connecting to interview intelligence. Your answer is preserved — please retry.');
+      setFailedAnswerDraft(finalAnswer);
+      setTypedAnswer(finalAnswer);
+      setShowTextInput(true);
+      setFlowState('WAITING_FOR_NEXT_ANSWER');
     } finally {
       setProcessing(false);
     }
@@ -765,41 +945,44 @@ export default function InterviewRoomPage() {
 
             {/* AI State Badge in Top Corner */}
             <div className="absolute top-4 left-4 flex items-center gap-2">
-              <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900/80 border border-slate-700/60 text-[11px] font-semibold text-slate-300">
-                {aiState === 'speaking' && (
+              <div
+                data-flow-state={flowState}
+                className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900/80 border border-slate-700/60 text-[11px] font-semibold text-slate-300"
+              >
+                {(flowState === 'SPEAKING' || flowState === 'ASKING_QUESTION' || flowState === 'RESPONDING') && (
                   <>
                     <span className="w-2 h-2 rounded-full bg-blue-400 animate-ping" />
-                    <span className="text-blue-300">Speaking...</span>
+                    <span className="text-blue-300">{FLOW_STATE_LABELS[flowState]}</span>
                   </>
                 )}
-                {aiState === 'listening' && (
+                {(flowState === 'LISTENING' || flowState === 'WAITING_FOR_NEXT_ANSWER') && (
                   <>
                     <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                    <span className="text-emerald-300">Listening to you...</span>
+                    <span className="text-emerald-300">{FLOW_STATE_LABELS[flowState]}</span>
                   </>
                 )}
-                {aiState === 'processing' && (
+                {flowState === 'PROCESSING_ANSWER' && (
                   <>
                     <span className="w-2 h-2 rounded-full bg-amber-400 animate-spin" />
-                    <span className="text-amber-300">Analyzing Answer...</span>
+                    <span className="text-amber-300">{FLOW_STATE_LABELS[flowState]}</span>
                   </>
                 )}
-                {aiState === 'generating' && (
+                {flowState === 'GENERATING_RESPONSE' && (
                   <>
                     <span className="w-2 h-2 rounded-full bg-purple-400 animate-pulse" />
-                    <span className="text-purple-300">Formulating Follow-up...</span>
+                    <span className="text-purple-300">{FLOW_STATE_LABELS[flowState]}</span>
                   </>
                 )}
-                {aiState === 'waiting' && (
+                {flowState === 'IDLE' && (
                   <>
                     <span className="w-2 h-2 rounded-full bg-slate-500" />
-                    <span className="text-slate-400">Ready</span>
+                    <span className="text-slate-400">{FLOW_STATE_LABELS[flowState]}</span>
                   </>
                 )}
-                {aiState === 'complete' && (
+                {flowState === 'INTERVIEW_COMPLETED' && (
                   <>
                     <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                    <span className="text-emerald-300">Round Complete</span>
+                    <span className="text-emerald-300">{FLOW_STATE_LABELS[flowState]}</span>
                   </>
                 )}
               </div>
@@ -933,54 +1116,92 @@ export default function InterviewRoomPage() {
             </div>
 
             {/* Current Prominent Question */}
-            <div className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-blue-400 mb-1.5 flex items-center gap-1.5">
+            <div className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-blue-400 flex items-center gap-1.5">
                 <Sparkles className="h-3 w-3" /> PRISM Interviewer Prompt
               </div>
+              {lastAcknowledgment && (
+                <p className="text-xs text-cyan-300/90 italic leading-relaxed">
+                  &ldquo;{lastAcknowledgment}&rdquo;
+                </p>
+              )}
               <p className="text-base sm:text-lg font-semibold text-white leading-relaxed">
                 {lastQuestion || 'Preparing your interview questions...'}
               </p>
+              {lastFeedback && (
+                <div className="pt-1.5 border-t border-slate-800/80 text-[11px] text-slate-400">
+                  <span className="font-semibold text-amber-300">Coach Tip:</span> {lastFeedback}
+                </div>
+              )}
             </div>
 
-            {/* Live Real-time Answer Transcript (When Student is Speaking) */}
-            {(isListening || liveTranscript) && (
+            {micStatusMessage && (
+              <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                <span>{micStatusMessage}</span>
+              </div>
+            )}
+
+            {/* Live Real-time Answer Transcript (Editable so student can correct STT) */}
+            {(isListening || liveTranscript || typedAnswer || showTextInput) && (
               <motion.div
                 initial={{ opacity: 0, y: 4 }}
                 animate={{ opacity: 1, y: 0 }}
-                className="p-3.5 rounded-2xl bg-emerald-950/30 border border-emerald-500/40 text-emerald-200 text-xs space-y-1"
+                className={`p-3.5 rounded-2xl border text-xs space-y-2 ${
+                  isListening
+                    ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-200'
+                    : 'bg-slate-900/70 border-slate-700 text-slate-200'
+                }`}
               >
-                <div className="flex items-center gap-2 font-bold text-emerald-400">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                  Live Speech Transcript:
+                <div className="flex items-center justify-between font-bold">
+                  <div className="flex items-center gap-2 text-emerald-400">
+                    {isListening && <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />}
+                    <span>{isListening ? 'Live Speech Transcript (you can edit before submitting):' : 'Your Answer (edit or type):'}</span>
+                  </div>
+                  {(typedAnswer || liveTranscript) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTypedAnswer('');
+                        setLiveTranscript('');
+                        sttEngine.setTranscript('');
+                      }}
+                      className="text-[11px] text-slate-400 hover:text-white underline"
+                    >
+                      Clear
+                    </button>
+                  )}
                 </div>
-                <p className="font-mono text-emerald-100">
-                  {liveTranscript || 'Listening to your microphone... speak clearly.'}
-                </p>
-              </motion.div>
-            )}
-
-            {/* Optional Typed Answer Input Field */}
-            {showTextInput && (
-              <motion.div
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                className="space-y-2"
-              >
                 <textarea
                   ref={textInputRef}
-                  value={typedAnswer}
-                  onChange={(e) => setTypedAnswer(e.target.value)}
+                  value={typedAnswer || liveTranscript}
+                  onChange={(e) => {
+                    setTypedAnswer(e.target.value);
+                    setLiveTranscript(e.target.value);
+                    sttEngine.setTranscript(e.target.value);
+                  }}
                   onKeyDown={handleKeyDown}
-                  placeholder="Type your structured answer here... (Press Ctrl+Enter to submit)"
-                  rows={4}
-                  className="w-full p-3.5 rounded-2xl border border-slate-700 bg-slate-900/90 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none font-sans"
+                  placeholder={isListening ? 'Listening to your microphone... speak clearly, or type/edit here.' : 'Type or edit your structured answer here... (Ctrl+Enter to submit)'}
+                  rows={3}
+                  className="w-full p-2.5 rounded-xl border border-slate-700/80 bg-slate-950/70 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-y font-sans"
                 />
               </motion.div>
             )}
 
             {/* Student Action Bar Controls */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Start / Resume Interview Speech Button */}
+                {lastQuestion && flowState === 'IDLE' && (
+                  <button
+                    onClick={() => speakMessage(lastQuestion, 'ASKING_QUESTION')}
+                    className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white shadow-md"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    <span>Start Interview</span>
+                  </button>
+                )}
+
                 {/* Microphone Toggle Button */}
                 <button
                   onClick={toggleMicrophone}
@@ -992,18 +1213,18 @@ export default function InterviewRoomPage() {
                   } disabled:opacity-50`}
                 >
                   {isListening ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
-                  <span>{isListening ? 'Mute Mic' : 'Speak Answer'}</span>
+                  <span>{isListening ? 'Stop Listening' : 'Speak Answer'}</span>
                 </button>
 
                 {/* Repeat Question Button */}
                 <button
-                  onClick={() => speakMessage(lastQuestion)}
-                  disabled={isAiSpeaking || isProcessing}
+                  onClick={() => speakMessage(lastQuestion, 'ASKING_QUESTION')}
+                  disabled={isAiSpeaking || isProcessing || !lastQuestion}
                   className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold bg-slate-800/80 hover:bg-slate-700 text-slate-300 border border-slate-700/60 transition-all disabled:opacity-40"
                   title="Repeat the question using TTS"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Repeat</span>
+                  <span className="hidden sm:inline">Repeat Question</span>
                 </button>
 
                 {/* Toggle Type Answer */}
@@ -1020,20 +1241,20 @@ export default function InterviewRoomPage() {
                 </button>
               </div>
 
-              {/* Submit Answer Button */}
+              {/* Submit / Retry Answer Button */}
               <button
-                onClick={handleSubmitAnswer}
-                disabled={isProcessing || isComplete || (!typedAnswer.trim() && !liveTranscript.trim())}
+                onClick={() => handleSubmitAnswer()}
+                disabled={isProcessing || isComplete || (!(typedAnswer || liveTranscript).trim() && !failedAnswerDraft)}
                 className="flex items-center gap-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white px-5 py-2.5 rounded-xl text-xs font-bold transition-all shadow-lg shadow-blue-600/30 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 {isProcessing ? (
                   <>
                     <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                    <span>Analyzing...</span>
+                    <span>{flowState === 'GENERATING_RESPONSE' ? 'Preparing Next...' : 'Analyzing...'}</span>
                   </>
                 ) : (
                   <>
-                    <span>Submit Answer</span>
+                    <span>{failedAnswerDraft ? 'Retry Submit' : 'Submit Answer'}</span>
                     <Send className="h-3.5 w-3.5" />
                   </>
                 )}
@@ -1051,6 +1272,42 @@ export default function InterviewRoomPage() {
             <span className="text-[10px] font-semibold text-emerald-400 bg-emerald-950/60 px-2 py-0.5 rounded-full border border-emerald-500/30">
               Active Evaluation
             </span>
+          </div>
+
+          {/* Adaptive Difficulty Engine */}
+          <div className="p-4 rounded-2xl bg-[#0F172A] border border-slate-800 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Adaptive Engine</span>
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full border border-blue-500/30 text-blue-300 bg-blue-950/40">
+                {adaptiveInfo?.policy || 'ADAPTIVE'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-slate-400">Current Difficulty</span>
+              <span className="font-bold text-white">{adaptiveInfo?.currentDifficulty || difficulty}</span>
+            </div>
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-slate-400">Questions</span>
+              <span className="font-bold text-white">{turnIndex + 1}/{totalTurns}</span>
+            </div>
+            {adaptiveInfo?.difficultyChanged && (
+              <div className="text-[10px] text-amber-300 bg-amber-950/30 border border-amber-800/40 rounded-lg px-2 py-1">
+                Difficulty adjusted: {adaptiveInfo.previousDifficulty} → {adaptiveInfo.currentDifficulty}
+              </div>
+            )}
+            {adaptiveInfo?.difficultyReason && (
+              <p className="text-[10px] text-slate-400 leading-snug">{adaptiveInfo.difficultyReason}</p>
+            )}
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <div>
+                <div className="text-[10px] text-emerald-400 font-semibold mb-1">Strong</div>
+                <div className="text-[10px] text-slate-300">{(adaptiveInfo?.strongTopics || []).slice(0,2).join(', ') || '—'}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-amber-400 font-semibold mb-1">Improve</div>
+                <div className="text-[10px] text-slate-300">{(adaptiveInfo?.weakTopics || []).slice(0,2).join(', ') || '—'}</div>
+              </div>
+            </div>
           </div>
 
           {/* Provisional Overall Performance Ring */}
