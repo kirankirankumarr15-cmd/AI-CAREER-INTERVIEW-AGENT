@@ -303,7 +303,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose }: SidebarProps) {
                               initial="initial"
                               animate="animate"
                               exit="exit"
-                              className="overflow-hidden ml-4 pl-3.5 border-l border-slate-200 dark:border-slate-800 space-y-0.5 mt-1"
+                              className="relative z-10 overflow-hidden ml-4 pl-3.5 border-l-2 border-blue-200 dark:border-blue-800 space-y-0.5 mt-1 pb-1"
                             >
                               {item.subItems.map((subItem) => {
                                 const isSubActive = pathname === subItem.href;
@@ -315,8 +315,8 @@ export function Sidebar({ mobileOpen = false, onMobileClose }: SidebarProps) {
                                     className={cn(
                                       'block px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-colors',
                                       isSubActive
-                                        ? 'text-blue-700 dark:text-blue-400 bg-blue-100/50 dark:bg-blue-900/30'
-                                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                                        ? 'text-blue-800 dark:text-blue-300 bg-blue-100/90 dark:bg-blue-900/40'
+                                        : 'text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-blue-100/50 dark:hover:bg-slate-800/60'
                                     )}
                                   >
                                     {subItem.label}
