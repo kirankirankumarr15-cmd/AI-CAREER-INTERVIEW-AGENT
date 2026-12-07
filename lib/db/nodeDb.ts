@@ -392,6 +392,22 @@ export const nodeDb = {
 
   syncUser(user: { id: string; email: string; fullName?: string; role?: string; college?: string }) {
     const db = getDb();
+    const normalizedEmail = user.email.toLowerCase().trim();
+    const fullName = user.fullName || normalizedEmail.split('@')[0];
+    const role = user.role || 'student';
+    const college = user.college || 'PESITM Shivamogga';
+
+    const existingByEmail = db.prepare('SELECT id FROM users WHERE email = ?').get(normalizedEmail) as { id: string } | undefined;
+    if (existingByEmail && existingByEmail.id !== user.id) {
+      db.prepare(`
+        UPDATE users
+        SET full_name = COALESCE(?, full_name),
+            role = COALESCE(?, role)
+        WHERE email = ?
+      `).run(fullName, role, normalizedEmail);
+      return;
+    }
+
     const stmt = db.prepare(`
       INSERT INTO users (id, email, full_name, role, college)
       VALUES (?, ?, ?, ?, ?)
@@ -400,13 +416,7 @@ export const nodeDb = {
         full_name = COALESCE(excluded.full_name, users.full_name),
         role = COALESCE(excluded.role, users.role)
     `);
-    stmt.run(
-      user.id,
-      user.email.toLowerCase().trim(),
-      user.fullName || user.email.split('@')[0],
-      user.role || 'student',
-      user.college || 'PESITM Shivamogga'
-    );
+    stmt.run(user.id, normalizedEmail, fullName, role, college);
   },
 
   getSubjects() {
