@@ -45,33 +45,70 @@ export type STTResultHandler = (
   meta: { isFinal: boolean; finalText: string; interimText: string }
 ) => void;
 
+export type STTMode = 'webspeech' | 'recorder';
+
 export interface STTOptions {
   lang?: string;
   silenceMs?: number;
   onSilence?: (finalText: string) => void;
   onStateChange?: (listening: boolean) => void;
+  onModeChange?: (mode: STTMode, notice?: string) => void;
 }
 
 const ERROR_MESSAGES: Record<string, string> = {
   'not-allowed': 'Microphone permission was denied. Please allow microphone access in your browser or type your answer.',
-  'service-not-allowed': 'Speech recognition service is blocked by browser settings. Please type your answer.',
+  'service-not-allowed': 'Browser speech service is blocked; switching to studio microphone recording.',
   'audio-capture': 'No microphone was detected. Please connect a microphone or type your answer.',
-  'network': 'Speech recognition network error. Retrying automatically or you can type your answer.',
+  'network': 'Live browser captions unavailable; recording your microphone directly instead.',
 };
 
 export class SpeechToTextEngine {
   private recognition: ISpeechRecognition | null = null;
   private isListening: boolean = false;
+  private mode: STTMode = 'webspeech';
+  private forceRecorder = false;
+
   private onResultCallback: STTResultHandler | null = null;
   private onErrorCallback: ((error: string) => void) | null = null;
   private onSilenceCallback: ((finalText: string) => void) | null = null;
   private onStateChangeCallback: ((listening: boolean) => void) | null = null;
+  private onModeChangeCallback: ((mode: STTMode, notice?: string) => void) | null = null;
+
   private finalTranscript = '';
   private interimTranscript = '';
   private shouldRestart = false;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
   private silenceMs = 0;
+
+  // MediaRecorder fallback state
+  private mediaStream: MediaStream | null = null;
+  private mediaRecorder: MediaRecorder | null = null;
+  private recordedChunks: Blob[] = [];
+  private audioCtx: AudioContext | null = null;
+  private vadInterval: ReturnType<typeof setInterval> | null = null;
+  private hasSpokenInRecording = false;
+  private lastVoiceAt = 0;
+  private recorderStartedAt = 0;
+  private isTranscribing = false;
+
+  private hasWebSpeech(): boolean {
+    if (typeof window === 'undefined') return false;
+    return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+  }
+
+  private hasMediaRecorder(): boolean {
+    if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+    return typeof navigator.mediaDevices?.getUserMedia === 'function' && typeof MediaRecorder !== 'undefined';
+  }
+
+  public isSupported(): boolean {
+    return this.hasWebSpeech() || this.hasMediaRecorder();
+  }
+
+  public getMode(): STTMode {
+    return this.mode;
+  }
 
   private createRecognition(lang: string): ISpeechRecognition | null {
     if (typeof window === 'undefined') return null;
@@ -113,12 +150,17 @@ export class SpeechToTextEngine {
 
     rec.onerror = (event: SpeechRecognitionErrorEvent) => {
       const code = event.error || 'unknown';
-      // Transient errors that can recover via onend restart
       if (code === 'no-speech' || code === 'aborted') {
         return;
       }
-      if (code === 'network' && this.shouldRestart) {
-        this.onErrorCallback?.(ERROR_MESSAGES.network);
+
+      // If Web Speech API cannot reach Google Speech servers (very common in Brave/Edge/Electron/proxies),
+      // seamlessly fall back to MediaRecorder + Gemini /api/speech/transcribe.
+      if ((code === 'network' || code === 'service-not-allowed') && this.hasMediaRecorder()) {
+        console.warn(`[STT] Web Speech "${code}" error — switching to MediaRecorder + Gemini transcription.`);
+        this.forceRecorder = true;
+        this.stopRecognitionOnly();
+        this.startRecorderFallback();
         return;
       }
 
@@ -130,7 +172,7 @@ export class SpeechToTextEngine {
     };
 
     rec.onend = () => {
-      if (this.shouldRestart) {
+      if (this.shouldRestart && this.mode === 'webspeech') {
         if (this.restartTimer) clearTimeout(this.restartTimer);
         this.restartTimer = setTimeout(() => {
           if (!this.shouldRestart || !this.recognition) return;
@@ -143,8 +185,10 @@ export class SpeechToTextEngine {
         }, 180);
         return;
       }
-      this.isListening = false;
-      this.onStateChangeCallback?.(false);
+      if (this.mode === 'webspeech') {
+        this.isListening = false;
+        this.onStateChangeCallback?.(false);
+      }
     };
 
     return rec;
@@ -168,9 +212,181 @@ export class SpeechToTextEngine {
     }, this.silenceMs);
   }
 
-  public isSupported(): boolean {
-    if (typeof window === 'undefined') return false;
-    return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+  private async startRecorderFallback() {
+    if (!this.hasMediaRecorder()) {
+      this.isListening = false;
+      this.onStateChangeCallback?.(false);
+      this.onErrorCallback?.('Audio recording is not supported in this browser. Please type your answer below.');
+      return;
+    }
+
+    this.cleanupRecorder();
+    this.mode = 'recorder';
+    this.onModeChangeCallback?.('recorder', 'Listening via microphone recorder — speak clearly, then click "Stop & Transcribe" or "Submit Answer".');
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      this.mediaStream = stream;
+      this.recordedChunks = [];
+      this.hasSpokenInRecording = false;
+      this.recorderStartedAt = Date.now();
+      this.lastVoiceAt = Date.now();
+
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '');
+
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      this.mediaRecorder = recorder;
+
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          this.recordedChunks.push(e.data);
+        }
+      };
+
+      recorder.start(250);
+      this.isListening = true;
+      this.onStateChangeCallback?.(true);
+
+      // Monitor voice activity so we know when the student has spoken and paused
+      try {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          this.audioCtx = new AudioCtx();
+          const source = this.audioCtx.createMediaStreamSource(stream);
+          const analyser = this.audioCtx.createAnalyser();
+          analyser.fftSize = 512;
+          source.connect(analyser);
+          const data = new Uint8Array(analyser.frequencyBinCount);
+
+          this.vadInterval = setInterval(() => {
+            if (!this.isListening || this.mode !== 'recorder') return;
+            analyser.getByteTimeDomainData(data);
+            let sum = 0;
+            for (let i = 0; i < data.length; i++) {
+              const v = (data[i] - 128) / 128;
+              sum += v * v;
+            }
+            const rms = Math.sqrt(sum / data.length);
+            const now = Date.now();
+            if (rms > 0.025) {
+              this.hasSpokenInRecording = true;
+              this.lastVoiceAt = now;
+            } else if (
+              this.silenceMs > 0 &&
+              this.hasSpokenInRecording &&
+              now - this.recorderStartedAt > 1500 &&
+              now - this.lastVoiceAt > this.silenceMs &&
+              !this.isTranscribing
+            ) {
+              void this.finishRecorderAndNotify(true);
+            }
+          }, 200);
+        }
+      } catch {
+        // VAD is optional; manual Stop / Submit still transcribes
+      }
+    } catch (err: unknown) {
+      const name = (err as { name?: string })?.name || '';
+      this.isListening = false;
+      this.onStateChangeCallback?.(false);
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        this.onErrorCallback?.(ERROR_MESSAGES['not-allowed']);
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        this.onErrorCallback?.(ERROR_MESSAGES['audio-capture']);
+      } else {
+        this.onErrorCallback?.('Unable to access microphone. Please type your answer below.');
+      }
+    }
+  }
+
+  private async finishRecorderAndNotify(triggerSilenceCallback: boolean): Promise<string> {
+    if (this.isTranscribing) return this.getFinalTranscript();
+    this.isTranscribing = true;
+    try {
+      const text = await this.transcribeRecordedChunks();
+      if (text) {
+        this.finalTranscript = (this.finalTranscript + ' ' + text).replace(/\s+/g, ' ').trim() + ' ';
+        this.interimTranscript = '';
+        const combined = this.finalTranscript.trim();
+        this.onResultCallback?.(combined, {
+          isFinal: true,
+          finalText: combined,
+          interimText: '',
+        });
+        if (triggerSilenceCallback) {
+          this.onSilenceCallback?.(combined);
+        }
+      }
+      return this.finalTranscript.trim();
+    } finally {
+      this.isTranscribing = false;
+    }
+  }
+
+  private async transcribeRecordedChunks(): Promise<string> {
+    const recorder = this.mediaRecorder;
+    if (!recorder) return '';
+
+    const blob = await new Promise<Blob | null>((resolve) => {
+      if (recorder.state === 'inactive') {
+        resolve(this.recordedChunks.length > 0 ? new Blob(this.recordedChunks, { type: recorder.mimeType || 'audio/webm' }) : null);
+        return;
+      }
+      recorder.onstop = () => {
+        const result = this.recordedChunks.length > 0
+          ? new Blob(this.recordedChunks, { type: recorder.mimeType || 'audio/webm' })
+          : null;
+        resolve(result);
+      };
+      try {
+        recorder.stop();
+      } catch {
+        resolve(null);
+      }
+    });
+
+    this.cleanupRecorder();
+    this.isListening = false;
+    this.onStateChangeCallback?.(false);
+
+    if (!blob || blob.size < 400) return '';
+
+    const formData = new FormData();
+    formData.append('audio', blob, 'answer.webm');
+
+    const res = await fetch('/api/speech/transcribe', {
+      method: 'POST',
+      body: formData,
+    });
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Could not transcribe recorded audio.');
+    }
+
+    const data = await res.json();
+    return typeof data.transcript === 'string' ? data.transcript.trim() : '';
+  }
+
+  private cleanupRecorder() {
+    if (this.vadInterval) {
+      clearInterval(this.vadInterval);
+      this.vadInterval = null;
+    }
+    if (this.audioCtx) {
+      try { void this.audioCtx.close(); } catch {}
+      this.audioCtx = null;
+    }
+    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+      try { this.mediaRecorder.stop(); } catch {}
+    }
+    this.mediaRecorder = null;
+    if (this.mediaStream) {
+      this.mediaStream.getTracks().forEach((t) => t.stop());
+      this.mediaStream = null;
+    }
   }
 
   public async checkMicrophoneAvailability(): Promise<{ available: boolean; error?: string }> {
@@ -181,8 +397,8 @@ export class SpeechToTextEngine {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       stream.getTracks().forEach((track) => track.stop());
       return { available: true };
-    } catch (err: any) {
-      const name = err?.name || '';
+    } catch (err: unknown) {
+      const name = (err as { name?: string })?.name || '';
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
         return { available: false, error: ERROR_MESSAGES['not-allowed'] };
       }
@@ -203,34 +419,53 @@ export class SpeechToTextEngine {
       return;
     }
 
-    // Ensure no duplicate recognition instances are running
     this.stop();
-
-    this.recognition = this.createRecognition(opts.lang || 'en-US');
-    if (!this.recognition) {
-      onError?.('Speech recognition could not be initialized.');
-      return;
-    }
 
     this.onResultCallback = onResult;
     this.onErrorCallback = onError || null;
     this.onSilenceCallback = opts.onSilence || null;
     this.onStateChangeCallback = opts.onStateChange || null;
+    this.onModeChangeCallback = opts.onModeChange || null;
     this.silenceMs = opts.silenceMs || 0;
     this.finalTranscript = '';
     this.interimTranscript = '';
     this.shouldRestart = true;
+
+    if (this.forceRecorder || !this.hasWebSpeech()) {
+      void this.startRecorderFallback();
+      return;
+    }
+
+    this.mode = 'webspeech';
+    this.recognition = this.createRecognition(opts.lang || 'en-US');
+    if (!this.recognition) {
+      void this.startRecorderFallback();
+      return;
+    }
 
     try {
       this.recognition.start();
       this.isListening = true;
       this.onStateChangeCallback?.(true);
     } catch (e) {
-      console.warn('Speech recognition start error:', e);
-      this.isListening = false;
-      this.onStateChangeCallback?.(false);
-      onError?.('Could not start microphone listening. Click "Speak Answer" or type your response.');
+      console.warn('Speech recognition start error, falling back to recorder:', e);
+      this.stopRecognitionOnly();
+      void this.startRecorderFallback();
     }
+  }
+
+  public async stopAndTranscribe(): Promise<string> {
+    this.shouldRestart = false;
+    if (this.mode === 'recorder' && this.mediaRecorder) {
+      try {
+        return await this.finishRecorderAndNotify(false);
+      } catch (err) {
+        this.onErrorCallback?.(err instanceof Error ? err.message : 'Audio transcription failed.');
+        return this.getFinalTranscript();
+      }
+    }
+    this.stop();
+    return this.getFinalTranscript();
   }
 
   public setTranscript(text: string) {
@@ -238,8 +473,7 @@ export class SpeechToTextEngine {
     this.interimTranscript = '';
   }
 
-  public stop() {
-    this.shouldRestart = false;
+  private stopRecognitionOnly() {
     if (this.restartTimer) {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;
@@ -257,6 +491,12 @@ export class SpeechToTextEngine {
       } catch {}
       this.recognition = null;
     }
+  }
+
+  public stop() {
+    this.shouldRestart = false;
+    this.stopRecognitionOnly();
+    this.cleanupRecorder();
     this.isListening = false;
     this.onStateChangeCallback?.(false);
   }
@@ -280,6 +520,7 @@ export class SpeechToTextEngine {
       } catch {}
       this.recognition = null;
     }
+    this.cleanupRecorder();
     this.isListening = false;
     this.onStateChangeCallback?.(false);
   }

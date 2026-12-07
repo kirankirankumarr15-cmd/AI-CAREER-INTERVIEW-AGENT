@@ -234,6 +234,19 @@ export default function InterviewRoomPage() {
         setFlowState('WAITING_FOR_NEXT_ANSWER');
       },
       {
+        silenceMs: 2500,
+        onSilence: (finalText) => {
+          if (sttEngine.getMode() === 'recorder' && finalText.trim().split(/\s+/).filter(Boolean).length >= 2) {
+            setMicStatusMessage('Voice captured and transcribed. Review below or click Submit Answer.');
+            setFlowState('WAITING_FOR_NEXT_ANSWER');
+          }
+        },
+        onModeChange: (mode, notice) => {
+          if (mode === 'recorder' && notice) {
+            setMicStatusMessage(notice);
+            setFlowState('LISTENING');
+          }
+        },
         onStateChange: (listening) => {
           setListening(listening);
         },
@@ -281,8 +294,20 @@ export default function InterviewRoomPage() {
     [setAiSpeaking, setListening, startVoiceCapture]
   );
 
-  const stopVoiceCapture = useCallback(() => {
-    sttEngine.stop();
+  const stopVoiceCapture = useCallback(async () => {
+    if (sttEngine.getMode() === 'recorder') {
+      setMicStatusMessage('Transcribing your spoken answer...');
+      const text = await sttEngine.stopAndTranscribe();
+      if (text) {
+        setLiveTranscript(text);
+        setTypedAnswer(text);
+        setMicStatusMessage('Voice transcribed. Review or click Submit Answer.');
+      } else {
+        setMicStatusMessage('No clear speech detected. Click "Speak Answer" to try again or type your answer.');
+      }
+    } else {
+      sttEngine.stop();
+    }
     setListening(false);
     if (!isCompleteRef.current && !isProcessing && !isAiSpeaking) {
       setFlowState('WAITING_FOR_NEXT_ANSWER');
@@ -575,9 +600,23 @@ export default function InterviewRoomPage() {
   const handleSubmitAnswer = async (overrideAnswer?: string) => {
     if (silenceTimer) clearTimeout(silenceTimer);
 
-    const finalAnswer = (overrideAnswer ?? (typedAnswer || liveTranscript || '')).trim();
+    let capturedAnswer = overrideAnswer ?? (typedAnswer || liveTranscript || '');
+    if (!overrideAnswer && isListening && sttEngine.getMode() === 'recorder') {
+      setFlowState('PROCESSING_ANSWER');
+      setMicStatusMessage('Transcribing your spoken answer...');
+      const transcribed = await sttEngine.stopAndTranscribe();
+      if (transcribed) {
+        capturedAnswer = transcribed;
+        setLiveTranscript(transcribed);
+        setTypedAnswer(transcribed);
+      }
+      setMicStatusMessage(null);
+    }
+
+    const finalAnswer = capturedAnswer.trim();
     if (!finalAnswer || finalAnswer.split(/\s+/).filter(Boolean).length < 2) {
       setSessionError('Please speak or type a complete answer (at least a few words) before submitting.');
+      setFlowState('WAITING_FOR_NEXT_ANSWER');
       return;
     }
 
@@ -1244,7 +1283,7 @@ export default function InterviewRoomPage() {
               {/* Submit / Retry Answer Button */}
               <button
                 onClick={() => handleSubmitAnswer()}
-                disabled={isProcessing || isComplete || (!(typedAnswer || liveTranscript).trim() && !failedAnswerDraft)}
+                disabled={isProcessing || isComplete || (!isListening && !(typedAnswer || liveTranscript).trim() && !failedAnswerDraft)}
                 className="flex items-center gap-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white px-5 py-2.5 rounded-xl text-xs font-bold transition-all shadow-lg shadow-blue-600/30 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 {isProcessing ? (
