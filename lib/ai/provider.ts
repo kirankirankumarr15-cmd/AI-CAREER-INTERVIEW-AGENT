@@ -233,7 +233,12 @@ export class OpenAIProvider implements AIProvider {
 export class GeminiProvider implements AIProvider {
   public name = 'gemini' as const;
   private genAI: GoogleGenerativeAI;
-  private preferredModels = ['gemini-1.5-flash', 'gemini-flash-lite-latest', 'gemini-2.0-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3.8-flash'];
+  private preferredModels = [
+    process.env.GEMINI_MODEL || 'gemini-3.5-flash',
+    'gemini-3.8-flash',
+    'gemini-flash-latest',
+    'gemini-3.5-flash-lite',
+  ];
 
   constructor() {
     const apiKey = process.env.GEMINI_API_KEY;

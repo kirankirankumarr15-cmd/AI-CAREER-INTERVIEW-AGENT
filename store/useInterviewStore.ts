@@ -13,6 +13,7 @@ interface InterviewState {
   experienceLevel?: 'Fresh Graduate' | 'Junior (1-2 yrs)' | 'Mid-Level (3+ yrs)';
   technicalSubject?: string;
   durationMinutes?: number;
+  difficultyPolicy?: 'FIXED' | 'ADAPTIVE' | 'CHALLENGE';
   currentQuestionIndex: number;
   questions: InterviewQuestionItem[];
   isAiSpeaking: boolean;
@@ -41,6 +42,7 @@ interface InterviewState {
     experienceLevel?: 'Fresh Graduate' | 'Junior (1-2 yrs)' | 'Mid-Level (3+ yrs)';
     technicalSubject?: string;
     durationMinutes?: number;
+    difficultyPolicy?: 'FIXED' | 'ADAPTIVE' | 'CHALLENGE';
   }) => void;
   setQuestions: (questions: InterviewQuestionItem[]) => void;
   nextQuestion: () => void;
@@ -78,6 +80,7 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
       experienceLevel: config.experienceLevel || 'Fresh Graduate',
       technicalSubject: config.technicalSubject,
       durationMinutes: config.durationMinutes || 15,
+      difficultyPolicy: config.difficultyPolicy || 'ADAPTIVE',
       currentQuestionIndex: 0,
       questions: [],
       transcript: '',

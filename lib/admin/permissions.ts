@@ -40,6 +40,8 @@ export const DEFAULT_ROLE_SCOPES: Record<AdminRole, Record<Permission, Permissio
     'roles.manage': 'organization',
     'reports.export': 'organization',
     'integrations.manage': 'organization',
+    'knowledge.read': 'organization',
+    'knowledge.manage': 'organization',
   }),
   tpo: scopes({
     'institution.settings.read': 'organization',
@@ -53,6 +55,8 @@ export const DEFAULT_ROLE_SCOPES: Record<AdminRole, Record<Permission, Permissio
     'audit.read': 'organization',
     'users.read': 'organization',
     'reports.export': 'organization',
+    'knowledge.read': 'organization',
+    'knowledge.manage': 'organization',
   }),
   department_coordinator: scopes({
     'students.read': 'department',
@@ -62,6 +66,7 @@ export const DEFAULT_ROLE_SCOPES: Record<AdminRole, Record<Permission, Permissio
     'import.execute': 'department',
     'assessments.manage': 'department',
     'reports.export': 'department',
+    'knowledge.read': 'department',
   }),
   faculty: scopes({
     'students.read': 'department',
@@ -101,6 +106,8 @@ export const PERMISSION_DEFINITIONS: Array<{
   { key: 'roles.manage', label: 'Manage permissions', group: 'Governance', description: 'Change the institution permission matrix.' },
   { key: 'reports.export', label: 'Export reports', group: 'Analytics', description: 'Export CSV reports containing scoped institutional data.' },
   { key: 'integrations.manage', label: 'Manage integrations', group: 'Institution', description: 'Configure email, WhatsApp, webhook and LMS integrations.' },
+  { key: 'knowledge.read', label: 'View knowledge base', group: 'Institution', description: 'View RAG knowledge documents, sources and search results.' },
+  { key: 'knowledge.manage', label: 'Manage knowledge base', group: 'Institution', description: 'Upload, edit, reprocess, verify and delete RAG knowledge documents.' },
 ];
 
 export const ROLE_META: Record<AdminRole, { label: string; description: string; tone: string }> = {

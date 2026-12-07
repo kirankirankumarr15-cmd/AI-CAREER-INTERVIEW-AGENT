@@ -18,6 +18,11 @@ import {
   ChevronRight,
   Sparkles,
   Info,
+  Zap,
+  CheckCircle2,
+  RefreshCw,
+  AlertCircle,
+  Cpu,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -43,6 +48,41 @@ export default function InterviewSetupPage() {
   const [difficulty, setDifficulty] = useState<InterviewDifficulty>('Intermediate');
   const [mode, setMode] = useState<InterviewMode>('Professional');
   const [durationMinutes, setDurationMinutes] = useState<number>(15);
+  const [difficultyPolicy, setDifficultyPolicy] = useState<'FIXED' | 'ADAPTIVE' | 'CHALLENGE'>('ADAPTIVE');
+
+  // Gemini LLM Connection Test States
+  const [testingGemini, setTestingGemini] = useState(false);
+  const [showGeminiPanel, setShowGeminiPanel] = useState(false);
+  const [geminiResult, setGeminiResult] = useState<{
+    success: boolean;
+    status: string;
+    model: string;
+    response: string;
+    latencyMs: number;
+    error?: string;
+  } | null>(null);
+
+  const runGeminiTest = async () => {
+    setTestingGemini(true);
+    setGeminiResult(null);
+    setShowGeminiPanel(true);
+    try {
+      const res = await fetch('/api/ai/test');
+      const data = await res.json();
+      setGeminiResult(data);
+    } catch (err: any) {
+      setGeminiResult({
+        success: false,
+        status: 'ERROR',
+        model: 'gemini-3.5-flash-lite',
+        response: '',
+        latencyMs: 0,
+        error: err?.message || 'Failed to connect to /api/ai/test',
+      });
+    } finally {
+      setTestingGemini(false);
+    }
+  };
 
   const handleLaunch = () => {
     startInterview({
@@ -54,6 +94,7 @@ export default function InterviewSetupPage() {
       experienceLevel,
       technicalSubject: interviewType === 'Technical' ? technicalSubject : undefined,
       durationMinutes,
+      difficultyPolicy,
     });
     router.push('/interview/room');
   };
@@ -148,6 +189,111 @@ export default function InterviewSetupPage() {
         <p className="text-[13px] text-slate-600 dark:text-slate-400 font-medium max-w-2xl mx-auto leading-relaxed">
           Interactive voice and typed mock interview with AI follow-ups. No mid-session scores. Server-authoritative timer.
         </p>
+
+        {/* Gemini Engine Status & Live Diagnostics Trigger */}
+        <div className="pt-2 flex flex-col items-center">
+          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+            <span className="font-semibold text-emerald-800 dark:text-emerald-300">
+              Gemini LLM Connected
+            </span>
+            <span className="text-slate-400 dark:text-slate-500 text-[11px]">•</span>
+            <button
+              type="button"
+              onClick={runGeminiTest}
+              disabled={testingGemini}
+              className="text-emerald-700 dark:text-emerald-400 hover:text-emerald-900 dark:hover:text-emerald-200 font-bold underline flex items-center gap-1 cursor-pointer transition-colors"
+            >
+              {testingGemini ? (
+                <>
+                  <RefreshCw className="h-3 w-3 animate-spin" />
+                  Testing...
+                </>
+              ) : (
+                <>
+                  <Zap className="h-3 w-3" />
+                  Test Endpoint
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Expandable Live Test Diagnostics Card */}
+          {showGeminiPanel && (
+            <motion.div
+              initial={{ opacity: 0, y: -10 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="w-full max-w-2xl mt-4 text-left p-4 rounded-2xl bg-slate-900 text-slate-100 border border-slate-800 shadow-xl"
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2 mb-3">
+                <div className="flex items-center gap-2">
+                  <Cpu className="h-4 w-4 text-blue-400" />
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                    Gemini LLM Endpoint Diagnostic
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {geminiResult && (
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        geminiResult.success
+                          ? 'bg-emerald-950 text-emerald-400 border border-emerald-800'
+                          : 'bg-rose-950 text-rose-400 border border-rose-800'
+                      }`}
+                    >
+                      {geminiResult.status} ({geminiResult.latencyMs}ms)
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowGeminiPanel(false)}
+                    className="text-slate-500 hover:text-slate-300 text-xs px-1.5 py-0.5"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2 text-xs">
+                <div>
+                  <span className="text-slate-400 font-semibold">Test Prompt: </span>
+                  <span className="text-slate-200 italic font-mono text-[11px]">
+                    &quot;You are an AI technical interviewer. Ask a beginner-level Java interview question.&quot;
+                  </span>
+                </div>
+
+                {testingGemini && (
+                  <div className="flex items-center gap-2 text-blue-400 py-3">
+                    <RefreshCw className="h-4 w-4 animate-spin" />
+                    <span>Sending server-side API request to Google Gemini...</span>
+                  </div>
+                )}
+
+                {geminiResult && geminiResult.success && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex items-center justify-between text-[11px] text-slate-400">
+                      <span>Model: <strong className="text-emerald-400">{geminiResult.model}</strong></span>
+                      <span>Latency: <strong className="text-emerald-400">{geminiResult.latencyMs}ms</strong></span>
+                    </div>
+                    <div className="p-3 rounded-xl bg-slate-950 border border-slate-800/80 text-slate-200 text-xs leading-relaxed whitespace-pre-wrap font-sans">
+                      {geminiResult.response}
+                    </div>
+                  </div>
+                )}
+
+                {geminiResult && !geminiResult.success && (
+                  <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-800 text-rose-300 text-xs flex items-start gap-2">
+                    <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-bold">Connection Failed</p>
+                      <p className="text-[11px] mt-0.5">{geminiResult.error}</p>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          )}
+        </div>
       </div>
 
       <div className="space-y-6">
@@ -340,6 +486,31 @@ export default function InterviewSetupPage() {
                   />
                 </div>
               ))}
+            </div>
+
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+              <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-2">Interview Mode</p>
+              <div className="grid grid-cols-3 gap-2">
+                {([
+                  { id: 'ADAPTIVE', label: 'Adaptive', desc: 'Auto-adjust' },
+                  { id: 'FIXED', label: 'Normal', desc: 'Fixed level' },
+                  { id: 'CHALLENGE', label: 'Challenge', desc: 'Higher bar' },
+                ] as const).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setDifficultyPolicy(m.id)}
+                    className={`p-2 rounded-lg border text-center transition-all ${
+                      difficultyPolicy === m.id
+                        ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <div className="text-[11px] font-bold">{m.label}</div>
+                    <div className="text-[10px] opacity-70">{m.desc}</div>
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 

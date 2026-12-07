@@ -33,6 +33,8 @@ export const PERMISSIONS = [
   'roles.manage',
   'reports.export',
   'integrations.manage',
+  'knowledge.read',
+  'knowledge.manage',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];

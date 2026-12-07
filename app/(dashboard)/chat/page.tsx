@@ -6,6 +6,7 @@ import { useProfileStore } from '@/store/useProfileStore';
 import { createClient } from '@/utils/supabase/client';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { ttsEngine } from '@/lib/speech/text-to-speech';
 import {
   Send,
   Square,
@@ -472,12 +473,14 @@ export default function ChatPage() {
   const handleReadAloud = async (msgId: string, text: string) => {
     if (playingAudioId === msgId) {
       audioElement?.pause();
+      ttsEngine.stop();
       setPlayingAudioId(null);
       return;
     }
 
     try {
       setPlayingAudioId(msgId);
+      ttsEngine.stop();
       const res = await fetch('/api/chat/speak', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -485,12 +488,9 @@ export default function ChatPage() {
       });
 
       if (!res.ok) {
-        // Fallback to browser SpeechSynthesis
-        if ('speechSynthesis' in window) {
-          window.speechSynthesis.cancel();
-          const utterance = new SpeechSynthesisUtterance(text);
-          utterance.onend = () => setPlayingAudioId(null);
-          window.speechSynthesis.speak(utterance);
+        // Fallback to browser SpeechSynthesis via shared engine
+        if (ttsEngine.isSupported()) {
+          ttsEngine.speak(text, undefined, () => setPlayingAudioId(null));
           return;
         }
         throw new Error('TTS failed');
@@ -508,10 +508,16 @@ export default function ChatPage() {
 
       audio.onerror = () => {
         setPlayingAudioId(null);
+        URL.revokeObjectURL(url);
       };
 
       await audio.play();
     } catch {
+      // Last-resort browser fallback
+      if (ttsEngine.isSupported()) {
+        ttsEngine.speak(text, undefined, () => setPlayingAudioId(null));
+        return;
+      }
       setPlayingAudioId(null);
     }
   };

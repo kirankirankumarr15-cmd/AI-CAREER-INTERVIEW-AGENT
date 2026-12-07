@@ -57,6 +57,41 @@ export async function generatePrismAI(options: AIGenerationOptions): Promise<str
     jsonMode = false,
   } = options;
 
+  const providerPref = (process.env.AI_PROVIDER || '').toLowerCase();
+
+  // If Gemini is preferred or Anthropic is absent, run Gemini
+  const runGemini = async (): Promise<string | null> => {
+    const gemini = getGeminiClient();
+    if (!gemini) return null;
+
+    const candidateModels = [
+      process.env.GEMINI_MODEL,
+      'gemini-3.5-flash',
+      'gemini-3.8-flash',
+      'gemini-flash-latest',
+      'gemini-3.5-flash-lite',
+    ].filter(Boolean) as string[];
+
+    for (const modelName of candidateModels) {
+      try {
+        const model = gemini.getGenerativeModel({ model: modelName });
+        const prompt = `${systemPrompt}\n\n${userPrompt}`;
+        const result = await model.generateContent(prompt);
+        const text = result.response.text().trim();
+        if (text) return text;
+      } catch (err) {
+        console.warn(`[PRISM AI] Gemini attempt with ${modelName} failed:`, err instanceof Error ? err.message : err);
+      }
+    }
+    return null;
+  };
+
+  // If AI_PROVIDER is explicitly 'gemini', prioritize Gemini first
+  if (providerPref === 'gemini') {
+    const res = await runGemini();
+    if (res) return res;
+  }
+
   // 1. Try Claude (Anthropic)
   const claude = getAnthropicClient();
   if (claude) {
@@ -97,27 +132,10 @@ export async function generatePrismAI(options: AIGenerationOptions): Promise<str
     }
   }
 
-  // 3. Fallback to Gemini
-  const gemini = getGeminiClient();
-  if (gemini) {
-    const candidateModels = [
-      process.env.GEMINI_MODEL,
-      'gemini-2.0-flash',
-      'gemini-1.5-flash-latest',
-      'gemini-flash-latest',
-      'gemini-1.5-flash',
-    ].filter(Boolean) as string[];
-
-    for (const modelName of candidateModels) {
-      try {
-        const model = gemini.getGenerativeModel({ model: modelName });
-        const prompt = `${systemPrompt}\n\n${userPrompt}`;
-        const result = await model.generateContent(prompt);
-        return result.response.text().trim();
-      } catch (err) {
-        // try next candidate
-      }
-    }
+  // 3. Fallback to Gemini if not run already
+  if (providerPref !== 'gemini') {
+    const res = await runGemini();
+    if (res) return res;
   }
 
   throw new Error('No AI provider available. Please set ANTHROPIC_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY in .env.local.');

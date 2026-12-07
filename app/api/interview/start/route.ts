@@ -18,6 +18,7 @@ import { createClient } from '@/utils/supabase/server';
 import { getAuthenticatedUser } from '@/lib/auth/serverAuth';
 import { practiceDb } from '@/lib/db/nodeDb';
 import { computeGreeting } from '@/lib/ai/dialog-manager';
+import { buildKnowledgeContext, retrieveKnowledge } from '@/lib/rag/knowledgeBase';
 import type { InterviewType, InterviewDifficulty, InterviewMode } from '@/types';
 
 const StartSchema = z.object({
@@ -30,6 +31,7 @@ const StartSchema = z.object({
   totalTurns:       z.number().int().min(3).max(20).default(6),
   isFirstTimerMode: z.boolean().optional().default(false),
   sessionMode:      z.enum(['solo','panel','peer','first_timer']).optional().default('solo'),
+  difficultyPolicy: z.enum(['FIXED','ADAPTIVE','CHALLENGE']).optional().default('ADAPTIVE'),
   panelConfig:      z.array(z.object({ name: z.string(), role: z.string() })).optional(),
   profile: z.object({
     id:         z.string(),
@@ -61,8 +63,14 @@ export async function POST(req: Request) {
     const {
       targetRole, interviewType, difficulty, mode,
       companyName, experienceLevel, totalTurns, isFirstTimerMode, sessionMode,
+      difficultyPolicy,
       panelConfig, profile, projects,
     } = parsed.data;
+
+    const effectiveDifficulty =
+      difficultyPolicy === 'CHALLENGE'
+        ? (difficulty === 'Beginner' ? 'Intermediate' : 'Advanced')
+        : difficulty;
 
     const authUser = await getAuthenticatedUser();
     const userId = authUser?.id || profile.id || 'student-demo';
@@ -73,17 +81,40 @@ export async function POST(req: Request) {
         ? panelConfig[0].name
         : undefined;
 
+    // RAG retrieval for contextual greeting/questioning (non-blocking)
+    let knowledgeContext = '';
+    let knowledgeSources: any[] = [];
+    try {
+      const ragQuery = `${targetRole} ${interviewType} ${companyName || ''} ${effectiveDifficulty} interview preparation`.trim();
+      const rag = await retrieveKnowledge({
+        query: ragQuery,
+        filters: { jobRole: targetRole, company: companyName || undefined },
+        matchCount: 4,
+        minSimilarity: 0.4,
+      });
+      knowledgeSources = rag.results || [];
+      knowledgeContext = buildKnowledgeContext(knowledgeSources);
+      if (!knowledgeContext) {
+        const rag2 = await retrieveKnowledge({ query: ragQuery, matchCount: 4, minSimilarity: 0.4 });
+        knowledgeSources = rag2.results || [];
+        knowledgeContext = buildKnowledgeContext(knowledgeSources);
+      }
+    } catch (ragErr) {
+      console.warn('[InterviewStart] RAG retrieval warning:', ragErr);
+    }
+
     // Generate greeting (AI speaks first)
     const greeting = await computeGreeting(
       profile as Parameters<typeof computeGreeting>[0],
       projects as Parameters<typeof computeGreeting>[1],
       targetRole,
       interviewType as InterviewType,
-      difficulty as InterviewDifficulty,
+      effectiveDifficulty as InterviewDifficulty,
       mode as InterviewMode,
       companyName,
       panelInterviewerName,
-      isFirstTimerMode
+      isFirstTimerMode,
+      knowledgeContext
     );
 
     // Calculate server-authoritative timer values
@@ -99,12 +130,23 @@ export async function POST(req: Request) {
         userId: userId,
         targetRole,
         interviewType,
-        difficulty,
+        difficulty: effectiveDifficulty,
         mode,
         companyName,
         durationSeconds,
         startedAt: startedAt.toISOString(),
         deadlineAt: deadlineAt.toISOString(),
+        dialogState: 'ASKING_QUESTION',
+        currentQuestionNumber: 1,
+        currentQuestion: greeting.questionText,
+        questionsAsked: [greeting.questionText],
+        topicsCovered: [greeting.category || 'Introduction'],
+        difficultyPolicy,
+        initialDifficulty: difficulty,
+      });
+      practiceDb.recordQuestionHistory({
+        sessionId, userId, questionNumber: 1, questionText: greeting.questionText,
+        topic: greeting.category || 'Introduction', difficulty: effectiveDifficulty, source: 'system',
       });
 
       practiceDb.saveInterviewTurn({
@@ -113,6 +155,15 @@ export async function POST(req: Request) {
         turnIndex: 0,
         questionText: greeting.questionText,
         category: greeting.category,
+      });
+
+      practiceDb.saveInterviewMessage({
+        sessionId,
+        userId,
+        speaker: 'ai',
+        message: greeting.questionText,
+        questionNumber: 1,
+        metadata: { move: greeting.move, category: greeting.category },
       });
     } catch (dbErr) {
       console.warn('[InterviewStart] SQLite save warning:', dbErr);
@@ -149,6 +200,19 @@ export async function POST(req: Request) {
       startedAt: startedAt.toISOString(),
       deadlineAt: deadlineAt.toISOString(),
       durationSeconds,
+      dialogState: 'ASKING_QUESTION',
+      currentQuestionNumber: 1,
+      questionsAsked: [greeting.questionText],
+      topicsCovered: [greeting.category || 'Introduction'],
+      difficulty: effectiveDifficulty,
+      difficultyPolicy,
+      initialDifficulty: difficulty,
+      rag: {
+        used: knowledgeSources.length > 0,
+        sources: knowledgeSources.slice(0, 4).map((s: any) => ({
+          documentTitle: s.documentTitle, topic: s.topic, category: s.category, sourceUrl: s.sourceUrl, similarity: s.similarity,
+        })),
+      },
     });
   } catch (err) {
     console.error('[/api/interview/start] Error:', err);

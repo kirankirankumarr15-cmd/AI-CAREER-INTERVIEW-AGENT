@@ -20,6 +20,7 @@ import {
   X,
   Building2,
   Lock,
+  BookOpen,
 } from 'lucide-react';
 
 interface NavItem {
@@ -47,6 +48,12 @@ const ADMIN_NAV_SECTIONS: NavSection[] = [
     items: [
       { label: 'Student Directory', href: '/admin/students', icon: Users },
       { label: 'Bulk CSV Import', href: '/admin/students/import', icon: Upload },
+    ],
+  },
+  {
+    title: 'KNOWLEDGE BASE',
+    items: [
+      { label: 'Knowledge Management', href: '/admin/knowledge', icon: BookOpen },
     ],
   },
   {

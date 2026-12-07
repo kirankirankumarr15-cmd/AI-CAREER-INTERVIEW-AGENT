@@ -12,8 +12,8 @@
  * No scores are shown mid-interview; analysis is saved but not surfaced to the student.
  */
 
-import { callGeminiJSON } from './gemini';
-import { generatePrismJSON } from './claude';
+import { callGeminiJSON } from './gemini.ts';
+import { generatePrismJSON } from './claude.ts';
 import type { StudentProfile, ProjectItem, InterviewType, InterviewDifficulty, InterviewMode } from '@/types';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -247,7 +247,8 @@ export async function computeGreeting(
   mode: InterviewMode,
   companyName?: string,
   panelInterviewerName?: string,
-  isFirstTimerMode?: boolean
+  isFirstTimerMode?: boolean,
+  knowledgeContext?: string
 ): Promise<TurnOutput> {
   const personaInstructions = PERSONA_PROMPTS[mode] || PERSONA_PROMPTS.Professional;
   const firstName = (profile.fullName || 'there').split(' ')[0];
@@ -256,12 +257,15 @@ export async function computeGreeting(
       ? `I can see you've worked on "${projects[0].title}" — we'll dive into that.`
       : '';
 
+  const ragBlock = knowledgeContext?.trim()
+    ? `\nRELEVANT KNOWLEDGE BASE CONTEXT (reference only; do not copy verbatim; do not reveal expected answers):\n${knowledgeContext.trim().slice(0, 2000)}\n`
+    : '';
   const prompt = `
 You are a ${interviewType} interviewer${companyName ? ` at ${companyName}` : ''} for the "${targetRole}" role.
 ${panelInterviewerName ? `Your name is ${panelInterviewerName}.` : `Your name is Ava.`}
 ${personaInstructions}
 ${isFirstTimerMode ? 'This is the student\'s first ever mock interview. Be especially warm and calming.' : ''}
-
+${ragBlock}
 Generate a natural, welcoming OPENING GREETING that:
 1. Greets the student by first name: "${firstName}"
 2. Briefly sets the stage (role, type, rough duration ~15 minutes)

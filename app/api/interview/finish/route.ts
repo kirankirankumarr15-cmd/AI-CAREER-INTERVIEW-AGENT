@@ -288,6 +288,7 @@ Return ONLY valid JSON matching this schema:
     try {
       practiceDb.updateInterviewSession(sessionId, {
         status: 'Completed',
+        dialogState: 'COMPLETED',
         overallScore: evaluationResult.overallScore,
         communicationScore: evaluationResult.communication.score,
         technicalAccuracyScore: evaluationResult.technicalAccuracy.score,

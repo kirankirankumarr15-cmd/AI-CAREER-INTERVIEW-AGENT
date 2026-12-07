@@ -32,6 +32,11 @@ export interface AdaptiveTurnResult {
   interviewerComment?: string;
   isInterviewComplete: boolean;
   evaluation?: DetailedEvaluation;
+  acknowledgment: string;
+  answerAnalysis: string;
+  feedback: string;
+  spokenText: string;
+  difficultyLabel: 'beginner' | 'intermediate' | 'advanced';
 }
 
 // ─── Gemini Client Setup with Multi-Model Fallback ─────────────────────────────
@@ -46,17 +51,34 @@ if (apiKey) {
 }
 
 const GEMINI_MODELS = [
-  'gemini-3.8-flash',
+  process.env.GEMINI_MODEL || 'gemini-3.5-flash',
   'gemini-3.5-flash',
   'gemini-flash-latest',
-  'gemini-3.1-flash-lite',
-  'gemini-2.0-flash',
-];
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
+].filter((v, i, a) => a.indexOf(v) === i);
 
-async function callGeminiWithRetry(prompt: string, timeoutMs: number = 7000): Promise<string | null> {
+export const PRISM_INTERVIEWER_PERSONA = `You are PRISM AI Interviewer, an experienced corporate interviewer.
+Personality: professional, friendly, patient, confident, respectful, conversational, encouraging but not overly casual.
+Rules:
+- Welcome the candidate and introduce the interview when appropriate.
+- Ask only ONE main question at a time.
+- Wait for the candidate's answer before moving on.
+- Understand the answer before responding.
+- Ask relevant follow-up questions when needed.
+- Maintain a consistent interview structure.
+- Avoid unnecessary explanations during the interview.
+- Never behave like a generic chatbot.
+- Never reveal hidden scoring rubrics or internal chain-of-thought.
+- If the answer is incorrect, do not immediately reveal the full correct answer; ask a simpler related question or give the candidate a chance to recover.
+- If the answer is incomplete, ask them to elaborate.
+- If irrelevant, politely redirect.
+- Do not increase difficulty based on a single response alone; consider overall performance.`;
+
+async function callGeminiWithRetry(prompt: string, timeoutMs: number = 14000, maxModels: number = 2): Promise<string | null> {
   if (!genAI || !apiKey) return null;
 
-  for (const modelName of GEMINI_MODELS) {
+  for (const modelName of GEMINI_MODELS.slice(0, maxModels)) {
     try {
       const model = genAI.getGenerativeModel({ model: modelName });
       const controller = new AbortController();
@@ -89,6 +111,7 @@ export async function evaluateAnswerIntelligently(params: {
   targetRole: string;
   expectedConcepts?: string[];
   evaluationCriteria?: any;
+  knowledgeContext?: string;
 }): Promise<DetailedEvaluation> {
   const {
     questionText,
@@ -119,6 +142,9 @@ export async function evaluateAnswerIntelligently(params: {
   }
 
   // 2. Prompt Gemini for real-time objective rubric evaluation
+  const ragBlock = params.knowledgeContext?.trim()
+    ? `\nRETRIEVED KNOWLEDGE BASE CONTEXT (reference only; do not reveal to candidate, do not copy blindly):\n${params.knowledgeContext.trim().slice(0, 3000)}\n`
+    : '\nRETRIEVED KNOWLEDGE BASE CONTEXT: None available. Evaluate using general domain knowledge and clearly avoid inventing sources.\n';
   const prompt = `
 You are a senior hiring manager assessing a candidate for "${targetRole}".
 Interview Round: ${category} (${difficulty} difficulty).
@@ -131,7 +157,7 @@ ${JSON.stringify(expectedConcepts)}
 
 CANDIDATE'S SPOKEN/TYPED ANSWER:
 "${trimmed}"
-
+${ragBlock}
 EVALUATION RUBRIC:
 1. Technical Accuracy (0-100): Are the technical facts, data structures, and mechanics correct?
 2. Relevance (0-100): Did the student directly address what was asked?
@@ -165,7 +191,7 @@ Return ONLY a valid JSON object matching this schema:
 `;
 
   try {
-    const rawJSON = await callGeminiWithRetry(prompt, 6000);
+    const rawJSON = await callGeminiWithRetry(prompt, 14000, 2);
     if (rawJSON) {
       const clean = rawJSON.replace(/```json/gi, '').replace(/```/g, '').trim();
       const parsed = JSON.parse(clean);
@@ -223,6 +249,89 @@ Return ONLY a valid JSON object matching this schema:
   };
 }
 
+const FOLLOW_UP_STOPWORDS = new Set([
+  'about', 'after', 'again', 'because', 'being', 'could', 'every', 'first', 'from', 'have',
+  'interested', 'into', 'just', 'like', 'more', 'myself', 'name', 'really', 'should', 'some',
+  'student', 'that', 'their', 'there', 'these', 'they', 'this', 'those', 'using', 'very',
+  'what', 'when', 'where', 'which', 'while', 'with', 'would', 'your', 'worked', 'working',
+]);
+
+function difficultyLabelOf(level: 'Beginner' | 'Intermediate' | 'Advanced'): 'beginner' | 'intermediate' | 'advanced' {
+  if (level === 'Advanced') return 'advanced';
+  if (level === 'Beginner') return 'beginner';
+  return 'intermediate';
+}
+
+function mentionsAnswerDetail(answer: string, question: string): boolean {
+  const words = (answer.toLowerCase().match(/[a-z]{5,}/g) || [])
+    .filter((word) => !FOLLOW_UP_STOPWORDS.has(word));
+  const unique = Array.from(new Set(words)).slice(0, 24);
+  const haystack = question.toLowerCase();
+  return unique.some((word) => haystack.includes(word));
+}
+
+/** Keeps the next question tied to what the student actually said when the model drifts. */
+export function buildContextualFollowUp(studentAnswer: string): { acknowledgment: string; nextQuestion: string } {
+  const text = studentAnswer.replace(/\s+/g, ' ').trim();
+  const name = text.match(/\bmy name is ([A-Za-z]+)/i)?.[1];
+  const interest = text.match(/\binterested in ([^.?!]+)/i)?.[1]?.trim();
+  const built = text.match(/\b(built|developed|created|designed|made|worked on|working on)\s+([^.?!]+)/i);
+
+  if (built) {
+    const verb = built[1].toLowerCase();
+    const thing = built[2].trim().slice(0, 140);
+    return {
+      acknowledgment: name ? `Thanks, ${name}. That project stands out.` : 'That project stands out.',
+      nextQuestion: `You mentioned that you ${verb} ${thing}. What problem does it solve, and which technologies did you use to build it?`,
+    };
+  }
+  if (interest) {
+    const topic = interest.slice(0, 110);
+    return {
+      acknowledgment: name ? `Nice to meet you, ${name}.` : "That's interesting.",
+      nextQuestion: `You mentioned that you're interested in ${topic}. Can you tell me about a project where you applied that?`,
+    };
+  }
+  const sentence = text.split(/(?<=[.?!])\s+/).find((part) => part.split(/\s+/).length >= 6) || text;
+  const clip = sentence.replace(/"/g, '').slice(0, 170);
+  return {
+    acknowledgment: name ? `Thanks, ${name}. I follow that.` : 'Thanks, I follow that.',
+    nextQuestion: `You said "${clip}". What did you personally do, and what was the result?`,
+  };
+}
+
+function packTurn(input: {
+  nextQuestionText: string;
+  category: string;
+  currentDifficulty: 'Beginner' | 'Intermediate' | 'Advanced';
+  expectedConcepts: string[];
+  acknowledgment: string;
+  answerAnalysis: string;
+  feedback: string;
+  isInterviewComplete: boolean;
+  evaluation?: DetailedEvaluation;
+}): AdaptiveTurnResult {
+  const acknowledgment = input.acknowledgment.trim();
+  const nextQuestionText = input.nextQuestionText.trim();
+  const spokenText = input.isInterviewComplete
+    ? `${acknowledgment} ${nextQuestionText}`.replace(/\s+/g, ' ').trim()
+    : `${acknowledgment} ${nextQuestionText}`.replace(/\s+/g, ' ').trim();
+  return {
+    nextQuestionText,
+    category: input.category,
+    currentDifficulty: input.currentDifficulty,
+    expectedConcepts: input.expectedConcepts,
+    interviewerComment: acknowledgment,
+    isInterviewComplete: input.isInterviewComplete,
+    evaluation: input.evaluation,
+    acknowledgment,
+    answerAnalysis: input.answerAnalysis.trim(),
+    feedback: input.feedback.trim(),
+    spokenText,
+    difficultyLabel: difficultyLabelOf(input.currentDifficulty),
+  };
+}
+
 // ─── Adaptive Follow-up & Question Progression Engine ─────────────────────────
 export async function computeAdaptiveNextQuestion(params: {
   sessionId?: string;
@@ -237,6 +346,8 @@ export async function computeAdaptiveNextQuestion(params: {
   studentAnswer: string;
   questionsAsked?: string[];
   evaluation: DetailedEvaluation;
+  knowledgeContext?: string;
+  conversationHistory?: { role: 'ai' | 'user'; text: string }[];
 }): Promise<AdaptiveTurnResult> {
   const {
     sessionId = 'session-local',
@@ -251,20 +362,24 @@ export async function computeAdaptiveNextQuestion(params: {
     studentAnswer,
     questionsAsked = [],
     evaluation,
+    knowledgeContext,
+    conversationHistory = [],
   } = params;
 
   const isFinalTurn = turnIndex + 1 >= totalTurns;
 
   if (isFinalTurn) {
-    return {
-      nextQuestionText: `Thank you for sharing your technical background and problem-solving journey today! That concludes our interview round. I am now compiling your complete placement assessment report.`,
+    return packTurn({
+      nextQuestionText: 'That concludes our interview. I am compiling your placement assessment now.',
       category: 'Closing',
       currentDifficulty,
       expectedConcepts: ['closing remarks'],
-      interviewerComment: 'Thank you.',
+      acknowledgment: 'Thank you for walking me through that.',
+      answerAnalysis: evaluation.feedbackGood || 'The candidate completed the final answer.',
+      feedback: evaluation.feedbackImprovement || 'Review the full report for specific improvements.',
       isInterviewComplete: true,
       evaluation,
-    };
+    });
   }
 
   // 1. Determine Adaptive Difficulty Direction
@@ -276,52 +391,91 @@ export async function computeAdaptiveNextQuestion(params: {
   }
 
   // 2. Try Gemini to generate an authentic conversational follow-up question
+  const recentQuestions = questionsAsked.slice(-8);
   const followUpPrompt = `
-You are a senior technical interviewer conducting a live placement interview for "${targetRole}" at ${companyName || 'a top tech company'}.
+${PRISM_INTERVIEWER_PERSONA}
 
-PREVIOUS QUESTION:
-"${lastQuestion}"
+You are conducting a live ${interviewType} interview for the role "${targetRole}"${companyName ? ` at ${companyName}` : ''}.
+Current interview stage: ${isFinalTurn ? 'COMPLETED' : 'IN_PROGRESS'}.
+Question number: ${turnIndex + 2} of ${totalTurns}.
+Current difficulty: ${currentDifficulty}. Target difficulty for next question: ${targetDifficulty}.
 
-CANDIDATE'S ANSWER:
-"${studentAnswer}"
+RETRIEVED KNOWLEDGE BASE CONTEXT (use as reference only; do not copy verbatim; do not reveal expected answers to candidate):
+${knowledgeContext?.trim() ? knowledgeContext.trim().slice(0, 3000) : 'None available. Use general domain knowledge; do not invent sources.'}
 
-EVALUATION INSIGHT:
-- Score: ${evaluation.overallScore}/100
-- Is Excelling: ${evaluation.isExcelling}
-- Is Struggling: ${evaluation.isStruggling}
-- Target Difficulty: ${targetDifficulty}
+CONVERSATIONAL MEMORY (session context):
+- Full recent transcript:
+${conversationHistory.slice(-8).map((turn) => `${turn.role === 'ai' ? 'Interviewer' : 'Candidate'}: ${turn.text}`).join('\n') || '(no earlier turns)'}
+- Questions already asked (DO NOT repeat or paraphrase closely): ${JSON.stringify(recentQuestions)}
+- Previous question: "${lastQuestion}"
+- Candidate answer: "${studentAnswer}"
+- Previous evaluation summary: overall=${evaluation.overallScore}/100, technical=${evaluation.technicalAccuracy}, communication=${evaluation.communicationClarity}, struggling=${evaluation.isStruggling}, excelling=${evaluation.isExcelling}
+- Feedback improvement: "${evaluation.feedbackImprovement}"
 
-TASK:
-- If the candidate excelled, acknowledge their strong point in 1 sentence and ask a deeper, challenging follow-up pushing into edge cases, scalability, or architecture constraints.
-- If the candidate struggled or gave a brief answer, politely guide them back on track or ask a simpler foundational question to let them demonstrate their understanding.
-- Keep your question under 45 words.
-- Do NOT repeat questions already asked: ${JSON.stringify(questionsAsked.slice(-5))}
+ADAPTIVE BEHAVIOR:
+- Excellent answer: acknowledge briefly and ask a deeper question; may increase difficulty.
+- Average answer: ask a related question to explore understanding.
+- Incorrect/weak answer: ask a simpler related question; do NOT reveal the full correct answer immediately.
+- Incomplete answer: ask the candidate to elaborate.
+- Irrelevant answer: politely redirect.
+- Do not increase difficulty based on a single response alone; consider overall performance.
 
-Return ONLY JSON:
+Return ONLY valid JSON with this exact shape:
 {
-  "nextQuestionText": "Your follow-up question",
-  "category": "${lastQuestionCategory}",
-  "interviewerComment": "Brief 1-sentence transition",
+  "acknowledgment": "A short human reaction to THIS answer, one sentence",
+  "answer_analysis": "What the candidate actually said and whether it answered the question",
+  "score": ${evaluation.overallScore},
+  "feedback": "One specific way they can improve this answer",
+  "next_question": "Exactly one follow-up question that refers to a concrete detail from the candidate answer",
+  "difficulty": "${targetDifficulty.toLowerCase()}",
+  "conversation_complete": false,
+  "topic": "Short topic name",
   "expectedConcepts": ["concept A", "concept B"]
 }
+
+Rules:
+- next_question must mention something the candidate just said (a project, technology, interest, or claim). Never jump to an unrelated topic.
+- Do not repeat the previous question.
+- acknowledgment is spoken aloud before the question. Keep both natural and under 40 words combined extra.
+- No markdown.
 `;
 
+  const contextual = buildContextualFollowUp(studentAnswer);
   try {
-    const raw = await callGeminiWithRetry(followUpPrompt, 5000);
+    const raw = await callGeminiWithRetry(followUpPrompt, 16000, 2);
     if (raw) {
       const clean = raw.replace(/```json/gi, '').replace(/```/g, '').trim();
       const parsed = JSON.parse(clean);
-      if (parsed.nextQuestionText && parsed.nextQuestionText.trim().length > 15) {
-        return {
-          nextQuestionText: parsed.nextQuestionText.trim(),
-          category: parsed.category || lastQuestionCategory,
-          currentDifficulty: targetDifficulty,
-          expectedConcepts: parsed.expectedConcepts || ['architectural details', 'trade-offs'],
-          interviewerComment: parsed.interviewerComment || 'Understood.',
-          isInterviewComplete: false,
-          evaluation,
-        };
+      const message = typeof parsed.message === 'string' ? parsed.message.trim() : '';
+      let nextQuestionText = typeof parsed.next_question === 'string'
+        ? parsed.next_question.trim()
+        : (typeof parsed.nextQuestionText === 'string' ? parsed.nextQuestionText.trim() : message);
+      const repeated = questionsAsked.some((asked) => asked.trim().toLowerCase() === nextQuestionText.toLowerCase())
+        || nextQuestionText.toLowerCase() === lastQuestion.trim().toLowerCase();
+      if (!nextQuestionText || nextQuestionText.length < 12 || repeated || !mentionsAnswerDetail(studentAnswer, nextQuestionText)) {
+        nextQuestionText = contextual.nextQuestion;
       }
+      const normalizedDiff = String(parsed.difficulty || targetDifficulty).toLowerCase();
+      const mappedDiff: 'Beginner' | 'Intermediate' | 'Advanced' =
+        normalizedDiff.includes('adv') ? 'Advanced' : normalizedDiff.includes('beg') ? 'Beginner' : targetDifficulty;
+      const acknowledgment = typeof parsed.acknowledgment === 'string' && parsed.acknowledgment.trim().length > 1
+        ? parsed.acknowledgment.trim()
+        : contextual.acknowledgment;
+      return packTurn({
+        nextQuestionText,
+        category: typeof parsed.topic === 'string' && parsed.topic.trim() ? parsed.topic.trim() : lastQuestionCategory,
+        currentDifficulty: mappedDiff,
+        expectedConcepts: Array.isArray(parsed.expectedConcepts) ? parsed.expectedConcepts.filter((c: unknown) => typeof c === 'string').slice(0, 6) : ['specific example', 'personal contribution'],
+        acknowledgment,
+        answerAnalysis: typeof parsed.answer_analysis === 'string' && parsed.answer_analysis.trim()
+          ? parsed.answer_analysis.trim()
+          : (evaluation.feedbackGood || 'The answer was received and reviewed.'),
+        feedback: typeof parsed.feedback === 'string' && parsed.feedback.trim()
+          ? parsed.feedback.trim()
+          : (evaluation.feedbackImprovement || 'Add one concrete example.'),
+        isInterviewComplete: parsed.conversation_complete === true || parsed.interview_status === 'COMPLETED',
+        evaluation,
+      });
     }
   } catch {}
 
@@ -336,20 +490,16 @@ Return ONLY JSON:
 
   const selectedBankQ = unasked[0] || INTERVIEW_QUESTION_BANK[0];
 
-  let nextText = selectedBankQ.questionText;
-  if (evaluation.isExcelling && selectedBankQ.adaptiveHarder) {
-    nextText = selectedBankQ.adaptiveHarder;
-  } else if (evaluation.isStruggling && selectedBankQ.adaptiveEasier) {
-    nextText = selectedBankQ.adaptiveEasier;
-  }
-
-  return {
-    nextQuestionText: nextText,
-    category: selectedBankQ.category,
+  const grounded = buildContextualFollowUp(studentAnswer);
+  return packTurn({
+    nextQuestionText: grounded.nextQuestion,
+    category: lastQuestionCategory || selectedBankQ.category,
     currentDifficulty: targetDifficulty,
     expectedConcepts: selectedBankQ.expectedConcepts,
-    interviewerComment: evaluation.isExcelling ? 'Great depth.' : 'Understood. Let us explore the next area.',
+    acknowledgment: grounded.acknowledgment,
+    answerAnalysis: evaluation.feedbackGood || 'Reviewed against the previous question.',
+    feedback: evaluation.feedbackImprovement || 'Add a concrete example from your own work.',
     isInterviewComplete: false,
     evaluation,
-  };
+  });
 }
