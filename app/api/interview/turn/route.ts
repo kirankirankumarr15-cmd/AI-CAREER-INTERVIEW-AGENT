@@ -25,6 +25,8 @@ import { practiceDb } from '@/lib/db/nodeDb';
 import { evaluateAnswerIntelligently, computeAdaptiveNextQuestion } from '@/lib/ai/interview-intelligence';
 import { decideAdaptiveDifficulty, getTopicPerformanceSummary, normalizeTopic } from '@/lib/ai/adaptive-engine';
 import { buildKnowledgeContext, retrieveKnowledge } from '@/lib/rag/knowledgeBase';
+import { learningStore } from '@/lib/ai/learningStore';
+import { getStudentLongTermMemory } from '@/lib/ai/studentMemory';
 
 const TurnSchema = z.object({
   sessionId: z.string().min(1),
@@ -366,6 +368,36 @@ export async function POST(req: Request) {
       }, { status: 502 });
     }
 
+    const totalLatencyMs = Date.now() - startMs;
+    const avgSim = knowledgeSources.length > 0
+      ? knowledgeSources.reduce((acc: number, s: any) => acc + (Number(s.similarity) || 0), 0) / knowledgeSources.length
+      : 0;
+    try {
+      learningStore.recordInteraction({
+        userId,
+        sessionId,
+        questionText: lastQuestion,
+        studentAnswer,
+        aiAnswer: adaptiveResult.spokenText,
+        category: lastQuestionCategory,
+        subject: topic,
+        topic,
+        retrievedReferences: knowledgeSources.slice(0, 4).map((s: any) => ({
+          documentTitle: s.documentTitle,
+          sourceUrl: s.sourceUrl,
+          similarity: s.similarity,
+        })),
+        evaluation,
+        modelVersion: process.env.GEMINI_MODEL || 'gemini-3.5-flash',
+        promptVersion: 'prism-turn-v2',
+        latencyMs: totalLatencyMs,
+        sourceSupportScore: Number(avgSim.toFixed(3)),
+        hallucinationRisk: knowledgeSources.length > 0 ? 'low' : 'medium',
+      });
+    } catch {}
+
+    const studentMemory = getStudentLongTermMemory(userId);
+
     const conversation = {
       acknowledgment: adaptiveResult.acknowledgment,
       answer_analysis: adaptiveResult.answerAnalysis,
@@ -383,9 +415,10 @@ export async function POST(req: Request) {
       performance: {
         retrievalLatencyMs,
         llmLatencyMs,
-        totalLatencyMs: Date.now() - startMs,
+        totalLatencyMs,
         ragChunksReturned: knowledgeSources.length,
       },
+      studentMemory,
       next: {
         questionText: adaptiveResult.nextQuestionText,
         category: adaptiveResult.category,

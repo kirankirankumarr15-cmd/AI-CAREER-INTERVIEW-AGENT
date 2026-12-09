@@ -1172,6 +1172,40 @@ export default function InterviewRoomPage() {
                   <span className="font-semibold text-amber-300">Coach Tip:</span> {lastFeedback}
                 </div>
               )}
+              {lastAcknowledgment && (
+                <div className="pt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                  <span className="text-slate-500 mr-1">Rate AI response:</span>
+                  {(
+                    [
+                      ['helpful', 'Helpful'],
+                      ['needs_simpler', 'Simpler'],
+                      ['needs_example', 'Example'],
+                      ['incorrect', 'Incorrect'],
+                    ] as const
+                  ).map(([type, label]) => (
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() => {
+                        void fetch('/api/feedback/answer', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({
+                            sessionId: sessionId || undefined,
+                            questionText: lastQuestion,
+                            aiAnswer: `${lastAcknowledgment} ${lastQuestion}`,
+                            feedbackType: type,
+                            topic: lastQuestionCategory,
+                          }),
+                        });
+                      }}
+                      className="px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700/70 transition-colors"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             {micStatusMessage && (

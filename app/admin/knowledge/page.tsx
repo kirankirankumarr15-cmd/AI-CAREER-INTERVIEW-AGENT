@@ -133,14 +133,16 @@ export default function AdminKnowledgePage() {
   const [ragQuery, setRagQuery] = useState('');
   const [ragResults, setRagResults] = useState<any[]>([]);
   const [ragSearching, setRagSearching] = useState(false);
+  const [evalMetrics, setEvalMetrics] = useState<any>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [docsRes, discRes] = await Promise.all([
+      const [docsRes, discRes, learnRes] = await Promise.all([
         fetch('/api/admin/knowledge', { cache: 'no-store' }),
         fetch('/api/admin/knowledge/discover', { cache: 'no-store' }),
+        fetch('/api/admin/learning', { cache: 'no-store' }),
       ]);
       const docsData = await docsRes.json();
       if (!docsRes.ok) throw new Error(docsData.error || 'Failed to load knowledge documents');
@@ -154,6 +156,10 @@ export default function AdminKnowledgePage() {
         if (discData.capabilities?.searchProviderNote) {
           setCapabilitiesNote(discData.capabilities.searchProviderNote);
         }
+      }
+      if (learnRes.ok) {
+        const learnData = await learnRes.json();
+        if (learnData.metrics) setEvalMetrics(learnData.metrics);
       }
     } catch (e: any) {
       setError(e.message || 'Failed to load');
@@ -764,6 +770,82 @@ export default function AdminKnowledgePage() {
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+
+          {/* AI Answer Quality & Fine-Tuning Dataset Pipeline */}
+          {evalMetrics && (
+            <div className="pt-3 border-t border-slate-200 space-y-2">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                  AI Evaluation &amp; Fine-Tuning Dataset ({evalMetrics.approvedExamplesCount} verified)
+                </h3>
+                <a
+                  href="/api/admin/learning/export?version=v1&download=1"
+                  className="px-3 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-bold hover:bg-slate-800"
+                >
+                  Export JSONL
+                </a>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-2">
+                  <div className="text-slate-500">Questions / Answers</div>
+                  <div className="font-bold text-slate-900">{evalMetrics.totalQuestions} / {evalMetrics.totalAnswers}</div>
+                </div>
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-2">
+                  <div className="text-slate-500">Positive / Negative</div>
+                  <div className="font-bold text-slate-900">{evalMetrics.positiveFeedbackPct}% / {evalMetrics.negativeFeedbackPct}%</div>
+                </div>
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-2">
+                  <div className="text-slate-500">RAG Support Rate</div>
+                  <div className="font-bold text-slate-900">{evalMetrics.retrievalSuccessRatePct}%</div>
+                </div>
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-2">
+                  <div className="text-slate-500">Avg Latency</div>
+                  <div className="font-bold text-slate-900">{evalMetrics.avgLatencyMs} ms</div>
+                </div>
+              </div>
+              {Array.isArray(evalMetrics.pendingFeedback) && evalMetrics.pendingFeedback.length > 0 && (
+                <div className="space-y-1.5 max-h-40 overflow-auto">
+                  {evalMetrics.pendingFeedback.slice(0, 5).map((fb: any) => (
+                    <div key={fb.id} className="flex items-center justify-between gap-2 text-[11px] bg-amber-50/60 border border-amber-200 rounded-lg px-3 py-1.5">
+                      <span className="truncate text-slate-700">
+                        [{fb.feedback_type}] {fb.question_text}
+                      </span>
+                      <div className="flex gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await fetch('/api/admin/learning', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ feedbackId: fb.id, decision: 'approved' }),
+                            });
+                            await load();
+                          }}
+                          className="px-2 py-0.5 rounded bg-emerald-600 text-white font-bold"
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await fetch('/api/admin/learning', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ feedbackId: fb.id, decision: 'rejected' }),
+                            });
+                            await load();
+                          }}
+                          className="px-2 py-0.5 rounded bg-red-600 text-white font-bold"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
