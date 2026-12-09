@@ -7,9 +7,10 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useProfileStore } from '@/store/useProfileStore';
 import { clientLogout } from '@/lib/auth/logout';
 import { dropdownVariants } from '@/lib/motion';
+import { useTheme } from '@/lib/theme/useTheme';
 import {
   Bell, Target, ChevronDown, Flame, Award, LogOut,
-  Mic, FileText, BookOpen, CheckCircle2, AlertCircle, Info, X, Menu, Keyboard,
+  Mic, FileText, BookOpen, CheckCircle2, AlertCircle, Info, X, Menu, Keyboard, Sun, Moon,
 } from 'lucide-react';
 
 interface Notification {
@@ -29,6 +30,7 @@ interface TopBarProps {
 export function TopBar({ onMobileMenuToggle }: TopBarProps) {
   const router = useRouter();
   const { profile, updateProfile } = useProfileStore();
+  const { resolvedTheme, setTheme, mounted } = useTheme();
   const [showRoles, setShowRoles] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
@@ -108,7 +110,7 @@ export function TopBar({ onMobileMenuToggle }: TopBarProps) {
   };
 
   return (
-    <header className="h-[58px] border-b border-slate-200 bg-white px-4 sm:px-6 flex items-center justify-between sticky top-0 z-30 shadow-sm">
+    <header className="h-[58px] border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 sm:px-6 flex items-center justify-between sticky top-0 z-30 shadow-sm transition-colors">
       <div className="flex items-center gap-3">
         {/* Mobile Hamburger */}
         <button
@@ -181,6 +183,26 @@ export function TopBar({ onMobileMenuToggle }: TopBarProps) {
           <span className="text-slate-600 dark:text-slate-300 font-medium">Ready:</span>
           <span className="font-extrabold text-blue-600 dark:text-blue-400 tabular-nums">{profile.readinessScore}%</span>
         </div>
+
+        {/* Quick Dark / Light Theme Toggle */}
+        <button
+          type="button"
+          onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-bold transition-all cursor-pointer"
+          title={mounted && resolvedTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+        >
+          {mounted && resolvedTheme === 'dark' ? (
+            <>
+              <Sun className="h-3.5 w-3.5 text-amber-400" />
+              <span className="hidden sm:inline">Light</span>
+            </>
+          ) : (
+            <>
+              <Moon className="h-3.5 w-3.5 text-slate-600" />
+              <span className="hidden sm:inline">Dark</span>
+            </>
+          )}
+        </button>
 
         {/* Keyboard Shortcuts Button */}
         <button
