@@ -1,406 +1,373 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { Plus, Clock, CheckCircle2, ShieldCheck, X } from 'lucide-react';
-import { createClient } from '@/utils/supabase/client';
-import { useProfileStore } from '@/store/useProfileStore';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  ShieldCheck,
+  ExternalLink,
+  FileText,
+  X,
+  Activity,
+  Plus,
+  Settings2,
+} from 'lucide-react';
 
-interface ApplicationCard {
-  id: string;
-  company: string;
-  role: string;
-  type: string;
-  salary: string;
-  status: 'Saved' | 'Ready to Apply' | 'Applied' | 'Assessment' | 'Offer';
-  date: string;
-  submissionApproved: boolean;
-  alert?: string;
-}
-
-const defaultOpportunities: ApplicationCard[] = [
-  {
-    id: 'app-1',
-    company: 'Stripe',
-    role: 'Backend Software Engineer (Early Career)',
-    type: 'Full-Time',
-    salary: '₹18 - 24 LPA',
-    status: 'Ready to Apply',
-    date: 'Active Now',
-    submissionApproved: false,
-    alert: 'Awaiting explicit student approval',
-  },
-  {
-    id: 'app-2',
-    company: 'Razorpay',
-    role: 'Software Development Engineer - I',
-    type: 'Full-Time',
-    salary: '₹15 - 20 LPA',
-    status: 'Assessment',
-    date: 'In Progress',
-    submissionApproved: true,
-    alert: 'Online Assessment in 3 days',
-  },
-];
+const ALL_STATUSES = [
+  'Discovered',
+  'Analysed',
+  'Eligible',
+  'Recommended',
+  'Prepared',
+  'Awaiting Approval',
+  'Submitted',
+  'Submission Failed',
+  'Under Review',
+  'Assessment Received',
+  'Interview Scheduled',
+  'Rejected',
+  'Selected',
+  'Offer Received',
+] as const;
 
 export default function ApplicationsPage() {
-  const { profile } = useProfileStore();
-  const [applications, setApplications] = useState<ApplicationCard[]>(defaultOpportunities);
-  const [selectedApp, setSelectedApp] = useState<ApplicationCard | null>(null);
-  const [showApprovalModal, setShowApprovalModal] = useState(false);
-  const [showAddModal, setShowAddModal] = useState(false);
+  const [applications, setApplications] = useState<any[]>([]);
+  const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [rules, setRules] = useState<any>({
+    autonomyMode: 'approval',
+    maxApplications: 25,
+    allowedRoles: ['Software Developer'],
+    preferredCities: ['Bangalore', 'Hyderabad', 'Pune', 'Remote'],
+    minMatchScore: 70,
+  });
+  const [loading, setLoading] = useState(true);
+  const [selectedApp, setSelectedApp] = useState<any | null>(null);
   const [approvedCheckbox, setApprovedCheckbox] = useState(false);
+  const [showAddModal, setShowAddModal] = useState(false);
   const [newCompany, setNewCompany] = useState('');
   const [newRole, setNewRole] = useState('');
-  const [newSalary, setNewSalary] = useState('');
+  const [newUrl, setNewUrl] = useState('');
+  const [notice, setNotice] = useState<string | null>(null);
 
-  useEffect(() => {
-    async function loadApplications() {
-      const supabase = createClient();
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
-
-      const { data } = await supabase
-        .from('applications')
-        .select('*')
-        .eq('user_id', user.id);
-
-      if (data && data.length > 0) {
-        const loaded: ApplicationCard[] = data.map((d: { id: string; company: string; role: string; type?: string; salary?: string; status: string; applied_at: string; submission_approved: boolean; notes?: string }) => ({
-          id: d.id,
-          company: d.company,
-          role: d.role,
-          type: d.type || 'Full-Time',
-          salary: d.salary || 'Competitive',
-          status: (d.status as ApplicationCard['status']) || 'Saved',
-          date: d.applied_at ? new Date(d.applied_at).toLocaleDateString() : 'Just added',
-          submissionApproved: d.submission_approved || false,
-          alert: d.notes,
-        }));
-        setApplications(loaded);
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch('/api/applications', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        setApplications(data.applications || []);
+        setAuditLogs(data.auditLogs || []);
+        if (data.automationRules) setRules(data.automationRules);
       }
+    } finally {
+      setLoading(false);
     }
-
-    loadApplications();
   }, []);
 
-  const handleApproveSubmission = async () => {
-    if (!selectedApp || !approvedCheckbox) return;
+  useEffect(() => {
+    load();
+  }, [load]);
 
-    const supabase = createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-
-    const updated = applications.map((a) =>
-      a.id === selectedApp.id
-        ? { ...a, status: 'Applied' as const, submissionApproved: true, alert: undefined }
-        : a
-    );
-    setApplications(updated);
-
-    if (user) {
-      await supabase
-        .from('applications')
-        .upsert({
-          id: selectedApp.id,
-          user_id: user.id,
-          company: selectedApp.company,
-          role: selectedApp.role,
-          status: 'Applied',
-          submission_approved: true,
-          applied_at: new Date().toISOString(),
-        });
+  async function updateStatus(id: string, status: string) {
+    const res = await fetch('/api/applications', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, status }),
+    });
+    if (res.ok) {
+      setNotice(`Application status updated to "${status}".`);
+      await load();
     }
+  }
 
-    setShowApprovalModal(false);
+  async function approveAndMarkSubmitted() {
+    if (!selectedApp || !approvedCheckbox) return;
+    await updateStatus(selectedApp.id, 'Submitted');
     setSelectedApp(null);
     setApprovedCheckbox(false);
-  };
+  }
 
-  const handleAddApplication = async () => {
-    if (!newCompany.trim() || !newRole.trim()) return;
-
-    const newApp: ApplicationCard = {
-      id: `app-${Date.now()}`,
-      company: newCompany.trim(),
-      role: newRole.trim(),
-      type: 'Full-Time',
-      salary: newSalary.trim() || 'Competitive',
-      status: 'Saved',
-      date: 'Today',
-      submissionApproved: false,
-    };
-
-    setApplications((prev) => [newApp, ...prev]);
-
-    const supabase = createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (user) {
-      await supabase.from('applications').insert({
-        id: newApp.id,
-        user_id: user.id,
-        company: newApp.company,
-        role: newApp.role,
-        status: 'Saved',
-        submission_approved: false,
-      });
+  async function saveRules() {
+    const res = await fetch('/api/applications', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'save_rules', rules }),
+    });
+    if (res.ok) {
+      setNotice('Autonomy & human-approval rules saved.');
+      await load();
     }
+  }
 
-    setNewCompany('');
-    setNewRole('');
-    setNewSalary('');
-    setShowAddModal(false);
-  };
-
-  const stages: Array<{ id: ApplicationCard['status']; title: string }> = [
-    { id: 'Saved', title: 'Saved' },
-    { id: 'Ready to Apply', title: 'Ready to Apply' },
-    { id: 'Applied', title: 'Applied (Approved)' },
-    { id: 'Assessment', title: 'Assessment & Rounds' },
-    { id: 'Offer', title: 'Offers' },
-  ];
+  async function addManualApplication(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newCompany.trim() || !newRole.trim()) return;
+    const res = await fetch('/api/applications', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'prepare',
+        company: newCompany.trim(),
+        jobTitle: newRole.trim(),
+        applyUrl: newUrl.trim(),
+        status: 'Prepared',
+        autonomyMode: rules.autonomyMode,
+      }),
+    });
+    if (res.ok) {
+      setNewCompany('');
+      setNewRole('');
+      setNewUrl('');
+      setShowAddModal(false);
+      await load();
+    }
+  }
 
   return (
-    <div className="space-y-8 pb-16 animate-fade-in-up max-w-[1400px] mx-auto font-sans">
-      {/* Top Page Header */}
-      <div className="border-b border-slate-200 pb-5">
-        <h1 className="text-2xl font-extrabold text-slate-900">Job Applications</h1>
-        <p className="text-[13px] text-slate-500 font-medium mt-1">
-          Active application pipeline • Explicit student approval required prior to submission
-        </p>
+    <div className="space-y-6 pb-16 animate-fade-in-up max-w-7xl mx-auto font-sans">
+      <div className="border-b border-slate-200 pb-5 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-extrabold text-slate-900">Application Tracking &amp; Approvals</h1>
+          <p className="text-[13px] text-slate-500 font-medium mt-1">
+            Persistent application lifecycle tracker, autonomy controls, cover letters, and audit trail
+          </p>
+        </div>
+        <button
+          onClick={() => setShowAddModal(true)}
+          className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+        >
+          <Plus className="h-4 w-4" /> Add Application
+        </button>
       </div>
 
-      <div className="space-y-6">
-        <div className="flex flex-col md:flex-row items-start md:items-end justify-between gap-4">
-          <div className="space-y-1">
-            <p className="text-[11px] font-extrabold text-blue-600 uppercase tracking-widest flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4" /> Zero-Unapproved-Submission Guarantee
-            </p>
-            <h2 className="text-3xl font-black text-slate-900 tracking-tight">Application Pipeline Tracker</h2>
-          </div>
+      {/* Autonomy Controls */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-3">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+            <Settings2 className="h-4 w-4 text-blue-600" /> Autonomy &amp; Human Approval Controls
+          </h2>
           <button
-            onClick={() => setShowAddModal(true)}
-            className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-2 shadow-md shadow-blue-600/20 transition-all cursor-pointer"
+            onClick={saveRules}
+            className="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
           >
-            <Plus className="h-4 w-4" /> Add Opportunity
+            Save Rules
           </button>
         </div>
+        <div className="grid sm:grid-cols-3 gap-3 text-xs">
+          <div>
+            <label className="block text-slate-500 font-semibold mb-1">Autonomy Mode</label>
+            <select
+              value={rules.autonomyMode}
+              onChange={(e) => setRules({ ...rules, autonomyMode: e.target.value })}
+              className="w-full rounded-xl border border-slate-200 p-2.5 font-semibold"
+            >
+              <option value="assisted">Assisted Mode (Prepare Only)</option>
+              <option value="approval">Approval Mode (Explicit Sign-off)</option>
+              <option value="pre_authorised">Pre-Authorised Automation Rules</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-slate-500 font-semibold mb-1">Max Applications Per Run</label>
+            <input
+              type="number"
+              min={1}
+              max={100}
+              value={rules.maxApplications}
+              onChange={(e) => setRules({ ...rules, maxApplications: Number(e.target.value) || 25 })}
+              className="w-full rounded-xl border border-slate-200 p-2.5"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-500 font-semibold mb-1">Minimum Match Score (%)</label>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={rules.minMatchScore}
+              onChange={(e) => setRules({ ...rules, minMatchScore: Number(e.target.value) || 70 })}
+              className="w-full rounded-xl border border-slate-200 p-2.5"
+            />
+          </div>
+        </div>
+      </div>
 
-        {/* Kanban Board */}
-        <div className="flex gap-5 overflow-x-auto pb-4 snap-x">
-          {stages.map((stage) => {
-            const stageCards = applications.filter((a) => a.status === stage.id);
-            return (
-              <div key={stage.id} className="w-[300px] shrink-0 snap-start flex flex-col max-h-[75vh]">
-                {/* Column Header */}
-                <div className="flex items-center justify-between p-3.5 mb-3 rounded-2xl bg-slate-100 border border-slate-200/60 shadow-sm">
-                  <div className="flex items-center gap-2 text-slate-700 font-extrabold text-[12px]">
-                    <span className="h-2 w-2 rounded-full bg-blue-500"></span>
-                    {stage.title}
+      {notice && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700 flex items-center gap-2">
+          <CheckCircle2 className="h-4 w-4" /> {notice}
+        </div>
+      )}
+
+      {/* Applications List */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
+        <h2 className="text-sm font-bold text-slate-900">Tracked Applications ({applications.length})</h2>
+        {loading ? (
+          <p className="text-xs text-slate-500">Loading applications...</p>
+        ) : applications.length === 0 ? (
+          <p className="text-xs text-slate-500">
+            No applications yet. Discover jobs or run the AI Placement Agent on the Job Matching page.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {applications.map((app) => (
+              <div key={app.id} className="border border-slate-200 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-extrabold text-slate-900 text-sm">{app.company}</span>
+                    <span className="text-xs font-semibold text-slate-600">— {app.job_title}</span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                      {app.status}
+                    </span>
                   </div>
-                  <span className="h-5 w-5 rounded-full bg-slate-200 text-slate-600 flex items-center justify-center text-[10px] font-black">
-                    {stageCards.length}
-                  </span>
+                  {app.notes && <p className="text-xs text-slate-500">{app.notes}</p>}
+                  {app.next_action && <p className="text-[11px] text-amber-700 font-medium">Next: {app.next_action}</p>}
                 </div>
 
-                {/* Cards Container */}
-                <div className="flex-1 overflow-y-auto space-y-3 pr-1">
-                  {stageCards.map((card) => (
-                    <div
-                      key={card.id}
-                      className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm hover:shadow-md hover:border-blue-300 transition-all"
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <select
+                    value={app.status}
+                    onChange={(e) => updateStatus(app.id, e.target.value)}
+                    className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+                  >
+                    {ALL_STATUSES.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+
+                  {(app.status === 'Prepared' || app.status === 'Awaiting Approval') && (
+                    <button
+                      onClick={() => {
+                        setSelectedApp(app);
+                        setApprovedCheckbox(false);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1"
                     >
-                      <div className="flex items-start justify-between mb-2">
-                        <div>
-                          <h3 className="text-sm font-extrabold text-slate-900">{card.company}</h3>
-                          <p className="text-[11px] text-slate-500 font-bold mt-0.5 line-clamp-1">{card.role}</p>
-                        </div>
-                        <span className="px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-slate-100 text-slate-600 border border-slate-200">
-                          {card.type}
-                        </span>
-                      </div>
+                      <ShieldCheck className="h-3.5 w-3.5" /> Review &amp; Approve
+                    </button>
+                  )}
 
-                      <p className="text-[11px] font-bold text-slate-700 mb-3">{card.salary}</p>
-
-                      {card.alert && (
-                        <div className="mb-3 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 flex items-center gap-2">
-                          <Clock className="h-3.5 w-3.5 text-amber-600 shrink-0" />
-                          <span className="text-[10px] font-bold text-amber-800 leading-tight">{card.alert}</span>
-                        </div>
-                      )}
-
-                      <div className="flex items-center justify-between pt-3 border-t border-slate-100 text-[10px]">
-                        <span className="text-slate-400 font-semibold">{card.date}</span>
-
-                        {card.status === 'Ready to Apply' && !card.submissionApproved ? (
-                          <button
-                            onClick={() => {
-                              setSelectedApp(card);
-                              setShowApprovalModal(true);
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold transition-colors cursor-pointer"
-                          >
-                            Review &amp; Approve
-                          </button>
-                        ) : card.submissionApproved ? (
-                          <span className="inline-flex items-center gap-1 text-emerald-700 font-extrabold bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                            <CheckCircle2 className="h-3 w-3" /> Approved
-                          </span>
-                        ) : (
-                          <span className="text-slate-500 font-semibold">{card.status}</span>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-
-                  {stageCards.length === 0 && (
-                    <div className="h-20 rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50/50 flex items-center justify-center text-[10px] font-bold text-slate-400">
-                      No applications in this stage
-                    </div>
+                  {app.apply_url && (
+                    <a
+                      href={app.apply_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold inline-flex items-center gap-1"
+                    >
+                      Apply URL <ExternalLink className="h-3 w-3" />
+                    </a>
                   )}
                 </div>
               </div>
-            );
-          })}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Modal: Explicit Student Approval Prior to Submission */}
-      {showApprovalModal && selectedApp && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl space-y-5 border border-slate-200 animate-fade-in-up">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-              <div className="flex items-center gap-2 text-blue-700">
-                <ShieldCheck className="h-5 w-5" />
-                <h3 className="text-base font-black text-slate-900">Student Explicit Approval</h3>
+      {/* Audit Trail */}
+      {auditLogs.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-3">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+            <Activity className="h-4 w-4 text-blue-600" /> Agent &amp; Application Audit Trail
+          </h2>
+          <div className="space-y-1.5 max-h-48 overflow-auto">
+            {auditLogs.slice(0, 15).map((log) => (
+              <div key={log.id} className="text-[11px] bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-700">{log.action}</span>
+                <span className="text-slate-400">{String(log.created_at).slice(0, 19).replace('T', ' ')}</span>
               </div>
-              <button
-                onClick={() => {
-                  setShowApprovalModal(false);
-                  setSelectedApp(null);
-                }}
-                className="text-slate-400 hover:text-slate-600"
-              >
-                <X className="h-5 w-5" />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Approval Modal */}
+      {selectedApp && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-xl p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-slate-900">
+                Approve Application: {selectedApp.company} — {selectedApp.job_title}
+              </h3>
+              <button onClick={() => setSelectedApp(null)} className="p-1.5 rounded-lg hover:bg-slate-100">
+                <X className="h-4 w-4" />
               </button>
             </div>
-
-            <div className="space-y-3 text-xs text-slate-600 leading-relaxed">
-              <p>
-                You are about to approve the submission of your verified application to{' '}
-                <span className="font-bold text-slate-900">{selectedApp.company}</span> for the position of{' '}
-                <span className="font-bold text-slate-900">{selectedApp.role}</span>.
-              </p>
-
-              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-                <span className="font-extrabold text-[11px] text-slate-800 uppercase tracking-wider block">
-                  Application Summary:
-                </span>
-                <p>• Student Name: {profile.fullName || 'Student'}</p>
-                <p>• Verified ATS Resume: Standard Single-Column Master</p>
-                <p>• Verified Contact: {profile.email || 'Email in profile'}</p>
+            {selectedApp.cover_letter && (
+              <div className="space-y-1">
+                <div className="text-xs font-bold text-slate-600 flex items-center gap-1">
+                  <FileText className="h-3.5 w-3.5" /> Tailored Cover Letter
+                </div>
+                <pre className="whitespace-pre-wrap text-xs bg-slate-50 border border-slate-200 rounded-xl p-3 max-h-48 overflow-auto font-sans text-slate-700">
+                  {selectedApp.cover_letter}
+                </pre>
               </div>
-
-              <label className="flex items-start gap-3 p-3.5 rounded-xl border border-blue-200 bg-blue-50/50 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={approvedCheckbox}
-                  onChange={(e) => setApprovedCheckbox(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded text-blue-600 focus:ring-blue-500"
-                />
-                <span className="text-[11px] font-bold text-blue-950">
-                  I have verified my profile details and explicitly approve submitting this application.
-                </span>
-              </label>
-            </div>
-
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                onClick={() => {
-                  setShowApprovalModal(false);
-                  setSelectedApp(null);
-                }}
-                className="px-4 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-bold transition-colors"
-              >
+            )}
+            <label className="flex items-start gap-2 text-xs text-slate-700">
+              <input
+                type="checkbox"
+                checked={approvedCheckbox}
+                onChange={(e) => setApprovedCheckbox(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                I confirm my verified profile information is accurate and I have submitted or authorise tracking this application as Submitted.
+              </span>
+            </label>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setSelectedApp(null)} className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold">
                 Cancel
               </button>
               <button
                 disabled={!approvedCheckbox}
-                onClick={handleApproveSubmission}
-                className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer shadow-md shadow-blue-600/20"
+                onClick={approveAndMarkSubmitted}
+                className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold disabled:opacity-40"
               >
-                Confirm &amp; Submit Application
+                Confirm Submitted
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Modal: Add Opportunity */}
+      {/* Add Manual Application Modal */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 max-w-md w-full shadow-2xl space-y-5 border border-slate-200 animate-fade-in-up">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-              <h3 className="text-base font-black text-slate-900">Add Job Opportunity</h3>
-              <button onClick={() => setShowAddModal(false)} className="text-slate-400 hover:text-slate-600">
-                <X className="h-5 w-5" />
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <form onSubmit={addManualApplication} className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-slate-900">Add Tracked Application</h3>
+              <button type="button" onClick={() => setShowAddModal(false)} className="p-1.5 rounded-lg hover:bg-slate-100">
+                <X className="h-4 w-4" />
               </button>
             </div>
-
-            <div className="space-y-4">
-              <div>
-                <label className="text-[11px] font-extrabold text-slate-700 uppercase tracking-wider block mb-1">
-                  Company Name
-                </label>
-                <input
-                  type="text"
-                  value={newCompany}
-                  onChange={(e) => setNewCompany(e.target.value)}
-                  placeholder="e.g. Google, Microsoft, Startup"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-blue-500"
-                />
-              </div>
-
-              <div>
-                <label className="text-[11px] font-extrabold text-slate-700 uppercase tracking-wider block mb-1">
-                  Role Title
-                </label>
-                <input
-                  type="text"
-                  value={newRole}
-                  onChange={(e) => setNewRole(e.target.value)}
-                  placeholder="e.g. Junior Backend Engineer, SDE-1"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-blue-500"
-                />
-              </div>
-
-              <div>
-                <label className="text-[11px] font-extrabold text-slate-700 uppercase tracking-wider block mb-1">
-                  Compensation / CTC
-                </label>
-                <input
-                  type="text"
-                  value={newSalary}
-                  onChange={(e) => setNewSalary(e.target.value)}
-                  placeholder="e.g. ₹16 - 22 LPA"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-blue-500"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                onClick={() => setShowAddModal(false)}
-                className="px-4 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-bold transition-colors"
-              >
+            <input
+              required
+              value={newCompany}
+              onChange={(e) => setNewCompany(e.target.value)}
+              placeholder="Company name"
+              className="w-full rounded-xl border border-slate-200 p-3 text-sm"
+            />
+            <input
+              required
+              value={newRole}
+              onChange={(e) => setNewRole(e.target.value)}
+              placeholder="Job title"
+              className="w-full rounded-xl border border-slate-200 p-3 text-sm"
+            />
+            <input
+              value={newUrl}
+              onChange={(e) => setNewUrl(e.target.value)}
+              placeholder="Official Application URL (optional)"
+              className="w-full rounded-xl border border-slate-200 p-3 text-sm"
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setShowAddModal(false)} className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold">
                 Cancel
               </button>
-              <button
-                onClick={handleAddApplication}
-                className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-colors cursor-pointer shadow-md shadow-blue-600/20"
-              >
-                Save Opportunity
+              <button type="submit" className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold">
+                Save Application
               </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
     </div>

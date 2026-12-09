@@ -1,277 +1,377 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useProfileStore } from '@/store/useProfileStore';
-import { Briefcase, CheckCircle2, AlertTriangle, ArrowRight, Check } from 'lucide-react';
+import {
+  Briefcase,
+  Sparkles,
+  Search,
+  CheckCircle2,
+  AlertTriangle,
+  ExternalLink,
+  Send,
+  ShieldCheck,
+  Loader2,
+  MapPin,
+} from 'lucide-react';
 import Link from 'next/link';
 
-interface JobOpportunity {
+interface JobItem {
   id: string;
   company: string;
-  role: string;
+  title: string;
   location: string;
-  salary: string;
-  requiredSkills: string[];
+  workMode: string;
+  salary?: string;
+  source: string;
+  applyUrl: string;
   description: string;
-  responsibilities: string[];
+  requiredSkills: string[];
+  match?: {
+    eligibilityStatus: string;
+    matchCategory: string;
+    skillsMatchPct: number;
+    resumeMatchPct: number;
+    relevanceScore: number;
+    missingSkills: string[];
+    matchedSkills: string[];
+    explanation: string;
+  };
 }
 
-const jobListings: JobOpportunity[] = [
-  {
-    id: 'stripe',
-    company: 'Stripe',
-    role: 'Backend Software Engineer (Early Career)',
-    location: 'Bengaluru, India (Hybrid)',
-    salary: '₹18,00,000 - ₹24,00,000',
-    requiredSkills: ['SQL', 'PostgreSQL', 'REST APIs', 'Java', 'TypeScript', 'Redis', 'Docker'],
-    description: 'We are looking for an ambitious Backend Engineer to join our Payment Processing & Settlement team. You will build high-reliability services that process billions of dollars with zero downtime.',
-    responsibilities: [
-      'Design, build, and maintain fault-tolerant backend microservices and public APIs.',
-      'Improve PostgreSQL query execution paths and database transaction boundaries.',
-      'Write comprehensive unit, integration, and load tests to safeguard high financial throughput.',
-      'Participate in on-call rotations, code reviews, and architecture discussions.',
-    ],
-  },
-  {
-    id: 'razorpay',
-    company: 'Razorpay',
-    role: 'Software Development Engineer - I',
-    location: 'Bengaluru, India',
-    salary: '₹15,00,000 - ₹20,00,000',
-    requiredSkills: ['Node.js', 'TypeScript', 'MySQL', 'REST APIs', 'Redis', 'AWS'],
-    description: 'Scale fintech infrastructure powering millions of online merchants across India with low-latency payment gateways and banking APIs.',
-    responsibilities: [
-      'Implement idempotent payment webhooks and payment retry engines.',
-      'Optimize relational database indexing and cache invalidation strategies.',
-      'Collaborate with product and security teams on PCI-DSS compliance.',
-    ],
-  },
-  {
-    id: 'atlassian',
-    company: 'Atlassian',
-    role: 'Associate Software Engineer (Platform)',
-    location: 'Bengaluru, India (Remote-Friendly)',
-    salary: '₹16,00,000 - ₹22,00,000',
-    requiredSkills: ['Java', 'React.js', 'TypeScript', 'REST APIs', 'Git', 'CI/CD'],
-    description: 'Join Jira and Confluence cloud platform teams to build collaborative tooling for millions of developers globally.',
-    responsibilities: [
-      'Develop modern cloud features with clean asynchronous architecture.',
-      'Write automated integration tests and monitor production release health.',
-      'Work alongside senior staff engineers on distributed system reliability.',
-    ],
-  },
-];
-
 export default function JobsPage() {
-  const { skills } = useProfileStore();
-  const [activeCompanyId, setActiveCompanyId] = useState('stripe');
-
-  const verifiedSkillNames = skills
-    .filter((s) => s.verificationStatus === 'Verified')
-    .map((s) => s.name.toLowerCase());
-
-  const activeJob = jobListings.find((j) => j.id === activeCompanyId) || jobListings[0];
-
-  // Dynamic skill matching against verified profile skills
-  const strongMatches = activeJob.requiredSkills.filter((req) =>
-    verifiedSkillNames.some((vs) => vs.includes(req.toLowerCase()) || req.toLowerCase().includes(vs))
+  const { profile, skills, projects, experiences } = useProfileStore();
+  const [jobs, setJobs] = useState<JobItem[]>([]);
+  const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [agentRunning, setAgentRunning] = useState(false);
+  const [instruction, setInstruction] = useState(
+    'Find 30 fresher software developer jobs for me in Bangalore, Hyderabad, Pune or Remote and prepare matching applications.'
   );
+  const [autonomyMode, setAutonomyMode] = useState<'assisted' | 'approval' | 'pre_authorised'>('approval');
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('Software Developer');
 
-  const missingSkills = activeJob.requiredSkills.filter(
-    (req) => !verifiedSkillNames.some((vs) => vs.includes(req.toLowerCase()) || req.toLowerCase().includes(vs))
-  );
+  const studentPayload = {
+    fullName: profile.fullName || 'Student',
+    email: profile.email,
+    college: profile.college,
+    branch: profile.branch,
+    cgpa: profile.cgpa,
+    graduationYear: profile.graduationYear,
+    skills: skills.map((s) => s.name),
+    preferredLocations: profile.preferredLocations || ['Bangalore', 'Hyderabad', 'Pune', 'Remote'],
+    targetRoles: profile.targetRoles || [profile.targetRole || 'Software Developer'],
+    projectsCount: projects.length,
+    internshipsCount: experiences.length,
+    topProject: projects[0]?.title,
+  };
 
-  const matchScore = Math.max(
-    45,
-    Math.round((strongMatches.length / Math.max(1, activeJob.requiredSkills.length)) * 100)
-  );
+  useEffect(() => {
+    async function loadCached() {
+      try {
+        const res = await fetch('/api/jobs/discover', { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.jobs) && data.jobs.length > 0) {
+            setJobs(data.jobs);
+            setActiveJobId(data.jobs[0].id);
+          }
+        }
+      } catch {}
+    }
+    loadCached();
+  }, []);
+
+  async function discoverJobs() {
+    setLoading(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/jobs/discover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: searchQuery,
+          locations: studentPayload.preferredLocations,
+          maxResults: 40,
+          student: studentPayload,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Discovery failed');
+      setJobs(data.jobs || []);
+      if (data.jobs?.[0]) setActiveJobId(data.jobs[0].id);
+      const okSources = (data.sourcesChecked || []).filter((s: any) => s.status === 'ok').length;
+      setNotice(`Discovered ${(data.jobs || []).length} real opportunities from ${okSources} permitted job feeds.`);
+    } catch (e: any) {
+      setError(e.message || 'Failed to discover jobs');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function runAgent() {
+    if (!instruction.trim()) return;
+    setAgentRunning(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/agent/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          instruction,
+          autonomyMode,
+          student: studentPayload,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Agent run failed');
+      const matched = (data.topMatches || []).map((m: any) => ({ ...m.job, match: m.match }));
+      if (matched.length > 0) {
+        setJobs(matched);
+        setActiveJobId(matched[0].id);
+      }
+      const r = data.report || {};
+      setNotice(
+        `Agent completed: discovered ${r.discoveredCount ?? 0} real jobs, ${r.eligibleCount ?? 0} eligible, prepared ${r.preparedCount ?? 0} applications in "${autonomyMode}" mode. View them in Applications.`
+      );
+    } catch (e: any) {
+      setError(e.message || 'Agent run failed');
+    } finally {
+      setAgentRunning(false);
+    }
+  }
+
+  async function prepareApplication(job: JobItem) {
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/applications', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'prepare',
+          jobId: job.id,
+          company: job.company,
+          jobTitle: job.title,
+          applyUrl: job.applyUrl,
+          status: autonomyMode === 'assisted' ? 'Prepared' : 'Awaiting Approval',
+          autonomyMode,
+          notes: job.match?.explanation || `Prepared from ${job.source}`,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to prepare application');
+      setNotice(
+        data.duplicate
+          ? `Application for ${job.company} (${job.title}) is already in your Applications tracker.`
+          : `Prepared application for ${job.company} — ${job.title}. Review and submit in Applications.`
+      );
+    } catch (e: any) {
+      setError(e.message);
+    }
+  }
+
+  const activeJob = jobs.find((j) => j.id === activeJobId) || jobs[0] || null;
 
   return (
-    <div className="space-y-8 pb-16 animate-fade-in-up max-w-7xl mx-auto font-sans">
-      {/* Top Page Header */}
-      <div className="border-b border-slate-200 pb-5">
-        <h1 className="text-2xl font-extrabold text-slate-900">Job Matching</h1>
-        <p className="text-[13px] text-slate-500 font-medium mt-1">
-          Skill gap analysis calibrated against live industry job descriptions
-        </p>
+    <div className="space-y-6 pb-16 animate-fade-in-up max-w-7xl mx-auto font-sans">
+      <div className="border-b border-slate-200 pb-5 flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-extrabold text-slate-900">Autonomous Job Discovery &amp; Matching</h1>
+          <p className="text-[13px] text-slate-500 font-medium mt-1">
+            Real job feeds (Greenhouse, Lever, Remotive, Arbeitnow) calibrated against your verified profile
+          </p>
+        </div>
+        <Link
+          href="/applications"
+          className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 inline-flex items-center gap-1.5"
+        >
+          <ShieldCheck className="h-4 w-4" /> Open Applications Tracker
+        </Link>
       </div>
 
-      <div className="space-y-8">
-        <div className="space-y-2">
-          <p className="text-[11px] font-extrabold text-blue-600 uppercase tracking-widest flex items-center gap-2">
-            Semantic Job Matcher • Verified Profile Alignment
-          </p>
-          <h2 className="text-3xl font-black text-slate-900 tracking-tight">Job Matching &amp; Skill Alignment</h2>
-          <p className="text-[13px] text-slate-500 font-medium max-w-3xl">
-            Evaluate how your verified profile stacks up against real job descriptions. Identify missing keywords before applying.
-          </p>
-        </div>
-
-        {/* Company Tabs */}
-        <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-slate-200">
-          {jobListings.map((c) => (
-            <button
-              key={c.id}
-              onClick={() => setActiveCompanyId(c.id)}
-              className={`px-4 py-2.5 rounded-t-xl text-xs font-bold transition-all border-b-2 cursor-pointer ${
-                activeCompanyId === c.id
-                  ? 'bg-blue-600 text-white border-blue-700 shadow-sm'
-                  : 'bg-white border-transparent text-slate-700 hover:bg-slate-50 hover:text-slate-900'
-              }`}
-            >
-              {c.company}
-            </button>
-          ))}
-          <Link
-            href="/roadmap"
-            className="px-4 py-2 rounded-t-xl text-xs font-bold text-slate-500 hover:text-slate-700 hover:bg-slate-50 border-b-2 border-transparent transition-colors flex items-center gap-1.5 ml-2"
+      {/* Natural Language Autonomous Agent Bar */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-3">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <span className="text-xs font-extrabold text-blue-600 uppercase tracking-wider flex items-center gap-1.5">
+            <Sparkles className="h-4 w-4" /> Autonomous Placement Agent
+          </span>
+          <select
+            value={autonomyMode}
+            onChange={(e) => setAutonomyMode(e.target.value as any)}
+            className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700"
           >
-            <Briefcase className="h-3.5 w-3.5" /> View Role Roadmap
-          </Link>
+            <option value="assisted">Mode 1: Assisted (Prepare Only)</option>
+            <option value="approval">Mode 2: Approval Required</option>
+            <option value="pre_authorised">Mode 3: Pre-Authorised Rules</option>
+          </select>
+        </div>
+        <div className="flex flex-col md:flex-row gap-3">
+          <input
+            value={instruction}
+            onChange={(e) => setInstruction(e.target.value)}
+            placeholder="Describe what jobs to find and prepare..."
+            className="flex-1 rounded-xl border border-slate-200 px-4 py-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+          <button
+            onClick={runAgent}
+            disabled={agentRunning}
+            className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center justify-center gap-2 disabled:opacity-50 shrink-0"
+          >
+            {agentRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+            {agentRunning ? 'Agent Working...' : 'Run AI Placement Agent'}
+          </button>
         </div>
 
-        {/* Main Content Grid */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Left Column: Job Description */}
-          <div className="lg:col-span-2 bg-white rounded-3xl border border-slate-200 p-8 shadow-sm">
-            <div className="flex items-start justify-between border-b border-slate-100 pb-6 mb-6">
-              <div>
-                <span className="text-[10px] font-bold text-blue-600 uppercase tracking-wider mb-2 block">
-                  {activeJob.company}
-                </span>
-                <h3 className="text-2xl font-black text-slate-900">{activeJob.role}</h3>
-                <p className="text-xs text-slate-500 font-medium mt-1.5 flex items-center gap-2">
-                  <span>📍 {activeJob.location}</span>
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <input
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Filter role keywords..."
+            className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs text-slate-700"
+          />
+          <button
+            onClick={discoverJobs}
+            disabled={loading}
+            className="px-4 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+          >
+            {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
+            {loading ? 'Fetching Live Jobs...' : 'Discover Live Jobs'}
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700 flex items-center gap-2">
+          <AlertTriangle className="h-4 w-4 shrink-0" /> {error}
+        </div>
+      )}
+      {notice && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700 flex items-center gap-2">
+          <CheckCircle2 className="h-4 w-4 shrink-0" /> {notice}
+        </div>
+      )}
+
+      {jobs.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-3">
+          <Briefcase className="h-8 w-8 text-slate-400 mx-auto" />
+          <p className="text-sm font-bold text-slate-800">No live jobs loaded yet</p>
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            Click &quot;Discover Live Jobs&quot; or &quot;Run AI Placement Agent&quot; above to fetch real opportunities from Greenhouse, Lever, Remotive, and Arbeitnow and match them against your verified profile.
+          </p>
+        </div>
+      ) : (
+        <div className="grid lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-5 space-y-2.5 max-h-[680px] overflow-auto pr-1">
+            {jobs.map((job) => (
+              <button
+                key={job.id}
+                onClick={() => setActiveJobId(job.id)}
+                className={`w-full text-left p-4 rounded-2xl border transition-all ${
+                  activeJob?.id === job.id
+                    ? 'bg-blue-50/70 border-blue-400 shadow-sm'
+                    : 'bg-white border-slate-200 hover:border-slate-300'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-blue-600">{job.company}</div>
+                    <div className="text-sm font-extrabold text-slate-900 truncate">{job.title}</div>
+                  </div>
+                  {job.match && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 shrink-0">
+                      {job.match.relevanceScore}%
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 text-[11px] text-slate-500 mt-1.5">
+                  <MapPin className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{job.location}</span>
                   <span>•</span>
-                  <span className="font-bold text-slate-700">{activeJob.salary}</span>
-                </p>
-              </div>
-              <Link
-                href="/interview"
-                className="text-xs font-bold text-blue-600 hover:text-blue-700 flex items-center gap-1 shrink-0"
-              >
-                Mock Prep &rarr;
-              </Link>
-            </div>
-
-            <div className="space-y-6 text-[13px] text-slate-600 font-medium leading-relaxed">
-              <div>
-                <h4 className="text-slate-400 font-bold uppercase tracking-wider text-[10px] mb-2">
-                  About the Opportunity
-                </h4>
-                <p>{activeJob.description}</p>
-              </div>
-
-              <div>
-                <h4 className="text-slate-400 font-bold uppercase tracking-wider text-[10px] mb-2">
-                  Core Responsibilities
-                </h4>
-                <ul className="list-disc list-inside space-y-1.5 marker:text-blue-500">
-                  {activeJob.responsibilities.map((r, idx) => (
-                    <li key={idx}>{r}</li>
-                  ))}
-                </ul>
-              </div>
-
-              <div>
-                <h4 className="text-slate-400 font-bold uppercase tracking-wider text-[10px] mb-2">
-                  Candidate Requirements
-                </h4>
-                <ul className="list-disc list-inside space-y-1.5 marker:text-blue-500">
-                  <li>Bachelor&apos;s degree in Computer Science, Software Engineering, or related technical field.</li>
-                  <li>Demonstrated competence in core data structures, algorithms, and modular clean code.</li>
-                  <li>Proficiency in required skills: {activeJob.requiredSkills.join(', ')}.</li>
-                </ul>
-              </div>
-            </div>
-
-            <div className="mt-8 pt-6 border-t border-slate-100 flex items-center justify-between">
-              <span className="text-[11px] text-slate-400 font-medium italic">
-                Evaluated against verified skills in your Career Profile
-              </span>
-              <Link
-                href="/resume"
-                className="px-5 py-2.5 rounded-xl border border-blue-200 bg-blue-50/60 text-blue-700 text-xs font-bold hover:bg-blue-100 transition-colors"
-              >
-                Tailor Resume for this Role
-              </Link>
-            </div>
+                  <span className="truncate">{job.source}</span>
+                </div>
+              </button>
+            ))}
           </div>
 
-          {/* Right Column: Profile Match Index */}
-          <div className="bg-white rounded-3xl border border-slate-200 p-8 shadow-sm flex flex-col">
-            <div className="flex items-center justify-between mb-8 pb-4 border-b border-slate-100">
-              <h4 className="text-[11px] font-extrabold text-slate-900 uppercase tracking-widest">
-                Profile Match Index
-              </h4>
-              <span className="text-[10px] font-bold text-blue-600 bg-blue-50 px-2.5 py-1 rounded-full border border-blue-100">
-                {matchScore >= 80 ? 'Strong Match' : 'Action Required'}
-              </span>
-            </div>
-
-            <div className="flex gap-5 mb-8">
-              <div className="h-16 w-16 shrink-0 rounded-2xl bg-blue-50 border-2 border-blue-500 flex items-center justify-center">
-                <span className="text-xl font-black text-blue-700">{matchScore}%</span>
+          {activeJob && (
+            <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-5 h-fit">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <div className="text-xs font-extrabold text-blue-600 uppercase">{activeJob.company}</div>
+                  <h2 className="text-xl font-black text-slate-900">{activeJob.title}</h2>
+                  <p className="text-xs text-slate-500 mt-1">
+                    {activeJob.location} • {activeJob.workMode} • Source: {activeJob.source}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2 shrink-0">
+                  <button
+                    onClick={() => prepareApplication(activeJob)}
+                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <Send className="h-3.5 w-3.5" /> Prepare Application
+                  </button>
+                  <a
+                    href={activeJob.applyUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-3.5 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold flex items-center gap-1.5"
+                  >
+                    Official Link <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                </div>
               </div>
-              <div>
-                <h4 className="text-sm font-extrabold text-slate-900 mb-1">Job Match Score</h4>
-                <p className="text-[11px] text-slate-500 font-medium leading-relaxed">
-                  {strongMatches.length} of {activeJob.requiredSkills.length} required keywords verified in your profile.
-                </p>
-              </div>
-            </div>
 
-            <div className="space-y-6 flex-1">
-              {/* Strong Matches */}
+              {activeJob.match && (
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                  <div className="flex items-center justify-between text-xs font-bold">
+                    <span className="text-slate-800">
+                      Eligibility: {activeJob.match.eligibilityStatus} ({activeJob.match.matchCategory})
+                    </span>
+                    <span className="text-blue-700">Skills Match: {activeJob.match.skillsMatchPct}%</span>
+                  </div>
+                  <p className="text-xs text-slate-600">{activeJob.match.explanation}</p>
+                  {activeJob.match.missingSkills.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {activeJob.match.missingSkills.map((ms) => (
+                        <span key={ms} className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                          Missing: {ms}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div>
-                <h5 className="text-[11px] font-bold text-blue-700 flex items-center gap-1.5 mb-2.5">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-blue-600" /> Verified Matches ({strongMatches.length})
-                </h5>
-                <div className="flex flex-wrap gap-2">
-                  {strongMatches.length > 0 ? (
-                    strongMatches.map((s) => (
-                      <span
-                        key={s}
-                        className="px-2 py-1 rounded bg-blue-50 border border-blue-200 text-blue-800 text-[10px] font-bold flex items-center gap-1"
-                      >
-                        <Check className="h-3 w-3 text-blue-600" /> {s}
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Detected Skills</h3>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeJob.requiredSkills.length > 0 ? (
+                    activeJob.requiredSkills.map((sk) => (
+                      <span key={sk} className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-semibold">
+                        {sk}
                       </span>
                     ))
                   ) : (
-                    <span className="text-xs text-slate-400 italic">No verified skills match yet.</span>
+                    <span className="text-xs text-slate-400">See full description below</span>
                   )}
                 </div>
               </div>
 
-              {/* Missing Skills */}
               <div>
-                <h5 className="text-[11px] font-bold text-amber-700 flex items-center gap-1.5 mb-2.5">
-                  <AlertTriangle className="h-3.5 w-3.5" /> Missing Skills ({missingSkills.length})
-                </h5>
-                <div className="flex flex-wrap gap-2">
-                  {missingSkills.map((s) => (
-                    <span
-                      key={s}
-                      className="px-2 py-1 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold flex items-center gap-1"
-                    >
-                      <AlertTriangle className="h-2.5 w-2.5" /> {s}
-                    </span>
-                  ))}
-                </div>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Job Description</h3>
+                <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line max-h-72 overflow-auto">
+                  {activeJob.description}
+                </p>
               </div>
             </div>
-
-            <div className="mt-8 pt-6 border-t border-slate-100">
-              <Link
-                href="/applications"
-                className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md shadow-blue-600/20 transition-all active:scale-95 flex items-center justify-center gap-2"
-              >
-                Track in Applications Pipeline <ArrowRight className="h-4 w-4" />
-              </Link>
-            </div>
-          </div>
+          )}
         </div>
-      </div>
+      )}
     </div>
   );
 }
