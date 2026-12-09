@@ -369,6 +369,28 @@ export const learningStore = {
     const weakTopics = db
       .prepare("SELECT topic, COUNT(*) as issues FROM answer_feedback WHERE feedback_type IN ('incorrect','incomplete') GROUP BY topic ORDER BY issues DESC LIMIT 8")
       .all() as any[];
+    const frequentlyIncorrectAnswers = db
+      .prepare("SELECT question_text, topic, COUNT(*) as report_count FROM answer_feedback WHERE feedback_type = 'incorrect' GROUP BY question_text, topic ORDER BY report_count DESC LIMIT 6")
+      .all() as any[];
+
+    const refRows = db
+      .prepare("SELECT retrieved_references FROM student_answers WHERE retrieved_references IS NOT NULL AND retrieved_references != '[]' ORDER BY created_at DESC LIMIT 200")
+      .all() as Array<{ retrieved_references: string }>;
+    const docCounts = new Map<string, { title: string; sourceUrl?: string; uses: number }>();
+    for (const r of refRows) {
+      try {
+        const refs = JSON.parse(r.retrieved_references || '[]') as Array<{ documentTitle?: string; sourceUrl?: string }>;
+        for (const ref of refs) {
+          const title = ref.documentTitle || 'Knowledge Document';
+          const prev = docCounts.get(title) || { title, sourceUrl: ref.sourceUrl, uses: 0 };
+          prev.uses += 1;
+          docCounts.set(title, prev);
+        }
+      } catch {}
+    }
+    const mostUsedKnowledgeResources = Array.from(docCounts.values())
+      .sort((a, b) => b.uses - a.uses)
+      .slice(0, 6);
 
     return {
       totalQuestions,
@@ -380,6 +402,8 @@ export const learningStore = {
       approvedExamplesCount,
       pendingFeedback,
       topicsNeedingResources: weakTopics,
+      frequentlyIncorrectAnswers,
+      mostUsedKnowledgeResources,
     };
   },
 

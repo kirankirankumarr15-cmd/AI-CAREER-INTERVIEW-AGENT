@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { createClient } from '@supabase/supabase-js';
 import { generateEmbeddingAction } from '@/app/actions/rag';
+import { retrieveKnowledge } from '@/lib/rag/knowledgeBase';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const supabaseAnonKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY)!;
@@ -82,6 +83,27 @@ export async function POST(req: NextRequest) {
         console.warn('Vector retrieval error:', ragErr);
       }
     }
+
+    // Also retrieve from PRISM shared Knowledge Base (SQLite/Supabase hybrid RAG)
+    try {
+      const kbRes = await withTimeout(
+        retrieveKnowledge({ query: messageText, matchCount: 4, minSimilarity: 0.3 }),
+        2000,
+        { results: [] } as any
+      );
+      if (Array.isArray(kbRes?.results) && kbRes.results.length > 0) {
+        for (const r of kbRes.results) {
+          retrievedChunks.push({
+            id: r.id,
+            source_type: r.sourceType || 'knowledge_base',
+            source_id: r.documentId,
+            content: `[${r.documentTitle}${r.sourceUrl ? ` | ${r.sourceUrl}` : ''}]\n${r.content}`,
+            similarity: r.similarity ?? 0.7,
+          });
+          groundingSources.push(`${r.documentTitle || 'Knowledge Base'} (${Math.round((r.similarity ?? 0.7) * 100)}% match)`);
+        }
+      }
+    } catch {}
 
     // ─────────────────────────────────────────────────────────────
     // STEP 2: Pull current-state facts (parallel DB queries with fast timeout)
