@@ -6,7 +6,7 @@ import { checkRateLimit, rateLimitResponse } from '@/lib/rag/rateLimit';
 export const runtime = 'nodejs';
 export const maxDuration = 120;
 
-const ALLOWED_EXT = ['.pdf', '.docx', '.txt', '.md', '.csv'];
+const ALLOWED_EXT = ['.pdf', '.pptx', '.ppt', '.docx', '.doc', '.txt', '.md', '.csv', '.html', '.htm'];
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
 function extOk(name: string) { const lower = name.toLowerCase(); return ALLOWED_EXT.some((e) => lower.endsWith(e)); }
@@ -18,7 +18,9 @@ export async function GET() {
   if (!rl.ok) return rateLimitResponse(rl.resetAt);
   try {
     const docs = await listKnowledgeDocuments(200);
-    return NextResponse.json({ documents: docs });
+    const { localKnowledgeStore } = await import('@/lib/rag/localStore');
+    const stats = localKnowledgeStore.getStats();
+    return NextResponse.json({ documents: docs, stats });
   } catch (err: any) {
     return NextResponse.json({ error: err?.message || 'Failed to list knowledge documents' }, { status: 500 });
   }

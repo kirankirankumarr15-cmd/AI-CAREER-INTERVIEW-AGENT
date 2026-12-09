@@ -4,6 +4,9 @@ import crypto from 'crypto';
 import { createClient } from '@/utils/supabase/server';
 import { createClient as createSupabaseAdmin } from '@supabase/supabase-js';
 import { generateEmbedding, getEmbeddingConfig } from './embeddings';
+import { extractTextFromBuffer, sanitizeDocumentText } from './extractors';
+import { categorizeContent } from './categories';
+import { localKnowledgeStore } from './localStore';
 
 export type KnowledgeCategory =
   | 'Programming Languages'
@@ -13,7 +16,8 @@ export type KnowledgeCategory =
   | 'Web Development'
   | 'HR Interview'
   | 'Company Preparation'
-  | 'General';
+  | 'General'
+  | string;
 
 export interface KnowledgeDocumentInput {
   title: string;
@@ -38,6 +42,8 @@ export interface RetrievalFilters {
   sourceType?: string;
 }
 
+const EMBEDDING_VERSION = 'v1';
+
 function getAdminClient() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -45,24 +51,15 @@ function getAdminClient() {
   return null;
 }
 
-async function getDbClient(preferAdmin = false) {
-  if (preferAdmin) {
-    const admin = getAdminClient();
-    if (admin) return admin;
-  }
-  return await createClient();
+function hasSupabaseServiceRole() {
+  return Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
 }
 
 function cleanText(text: string): string {
-  return (text || '')
-    .replace(/\r\n/g, '\n')
-    .replace(/\u0000/g, '')
-    .replace(/[ \t]+/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  return sanitizeDocumentText(text);
 }
 
-function chunkText(text: string, maxChars = 1400, overlap = 180): string[] {
+export function chunkText(text: string, maxChars = 1400, overlap = 180): string[] {
   const cleaned = cleanText(text);
   if (!cleaned) return [];
   const paragraphs = cleaned.split(/\n\n+/);
@@ -80,7 +77,7 @@ function chunkText(text: string, maxChars = 1400, overlap = 180): string[] {
     if (!p) continue;
     if (p.length > maxChars) {
       pushCurrent();
-      for (let i = 0; i < p.length; i += (maxChars - overlap)) {
+      for (let i = 0; i < p.length; i += maxChars - overlap) {
         const part = p.slice(i, i + maxChars).trim();
         if (part) chunks.push(part);
         if (i + maxChars >= p.length) break;
@@ -96,7 +93,6 @@ function chunkText(text: string, maxChars = 1400, overlap = 180): string[] {
   }
   pushCurrent();
 
-  // add overlap context
   if (chunks.length <= 1) return chunks;
   return chunks.map((c, i) => {
     if (i === 0) return c;
@@ -110,44 +106,8 @@ function hashContent(text: string): string {
 }
 
 export async function extractTextFromFile(file: File | Blob, fileName: string): Promise<string> {
-  const name = fileName.toLowerCase();
   const buffer = Buffer.from(await file.arrayBuffer());
-
-  if (name.endsWith('.txt') || name.endsWith('.md') || name.endsWith('.csv')) {
-    return cleanText(buffer.toString('utf-8'));
-  }
-
-  if (name.endsWith('.pdf')) {
-    try {
-      const mod: any = await import('pdf-parse');
-      const PDFParse = mod.PDFParse || mod.default?.PDFParse;
-      if (PDFParse) {
-        const parser = new PDFParse({ data: buffer });
-        const result = await parser.getText();
-        await parser.destroy?.();
-        return cleanText(result?.text || '');
-      }
-      const pdfParse = mod.default || mod;
-      const data = await pdfParse(buffer);
-      return cleanText(data?.text || '');
-    } catch (err) {
-      console.error('[RAG] PDF extraction failed:', err);
-      throw new Error('Failed to extract text from PDF');
-    }
-  }
-
-  if (name.endsWith('.docx')) {
-    try {
-      const mammoth: any = await import('mammoth');
-      const result = await mammoth.extractRawText({ buffer });
-      return cleanText(result?.value || '');
-    } catch (err) {
-      console.error('[RAG] DOCX extraction failed:', err);
-      throw new Error('Failed to extract text from DOCX');
-    }
-  }
-
-  throw new Error('Unsupported file type. Supported: PDF, DOCX, TXT, MD, CSV');
+  return extractTextFromBuffer(buffer, fileName);
 }
 
 export async function ingestKnowledgeDocument(params: {
@@ -159,95 +119,167 @@ export async function ingestKnowledgeDocument(params: {
   const content = cleanText(params.content);
   if (!content) throw new Error('Document content is empty after extraction/cleaning');
 
+  const resolvedCategory = categorizeContent(input.title, content, input.category);
   const contentHash = hashContent(`${input.title}\n${content}`);
-  const db = await getDbClient(true);
+  const embConfig = getEmbeddingConfig();
 
-  // Duplicate check
-  const { data: existing } = await (db as any)
-    .from('knowledge_documents')
-    .select('id, title, status, chunk_count')
-    .eq('content_hash', contentHash)
-    .maybeSingle();
-  if (existing) {
-    return { duplicate: true, document: existing, message: 'Duplicate document detected (same content hash). Skipped.' };
+  // 1. Duplicate check in local SQLite store
+  const existingLocal = localKnowledgeStore.findDocumentByHash(contentHash);
+  if (existingLocal) {
+    return {
+      duplicate: true,
+      document: existingLocal,
+      message: 'Duplicate document detected (same content hash). Skipped.',
+    };
   }
 
-  // Create document record
-  const docRow = {
+  // 2. Insert local document record
+  const insertedLocal = localKnowledgeStore.insertDocument({
     title: input.title,
-    category: input.category || 'General',
-    topic: input.topic || null,
-    job_role: input.jobRole || null,
-    company: input.company || null,
-    source_url: input.sourceUrl || null,
-    source_type: input.sourceType || 'upload',
-    file_name: input.fileName || null,
-    file_type: input.fileType || null,
-    file_size_bytes: input.fileSizeBytes || null,
-    content_hash: contentHash,
+    category: resolvedCategory,
+    topic: input.topic,
+    jobRole: input.jobRole,
+    company: input.company,
+    sourceUrl: input.sourceUrl,
+    sourceType: input.sourceType || 'upload',
+    fileName: input.fileName,
+    fileType: input.fileType,
+    fileSizeBytes: input.fileSizeBytes,
+    contentHash,
     status: 'processing',
-    uploaded_by: params.uploadedBy || null,
-    last_verified_date: input.lastVerifiedDate || null,
+    uploadedBy: params.uploadedBy || null,
+    lastVerifiedDate: input.lastVerifiedDate || new Date().toISOString(),
+    verificationStatus: input.metadata?.verificationStatus || 'unverified',
     metadata: input.metadata || {},
-    updated_at: new Date().toISOString(),
-  };
-
-  const { data: inserted, error: insertErr } = await (db as any)
-    .from('knowledge_documents')
-    .insert(docRow)
-    .select('*')
-    .single();
-  if (insertErr || !inserted) throw new Error(insertErr?.message || 'Failed to create knowledge document record');
+  });
 
   try {
-    const chunks = chunkText(content);
+    const chunks = chunkText(content).slice(0, 60);
     if (chunks.length === 0) throw new Error('No chunks generated from document');
-    const limitedChunks = chunks.slice(0, 60); // safety limit
 
-    const rows: any[] = [];
-    for (let i = 0; i < limitedChunks.length; i++) {
-      const chunkContent = limitedChunks[i];
-      const embedding = await generateEmbedding(chunkContent);
-      rows.push({
-        document_id: inserted.id,
-        chunk_index: i,
+    const localChunks: Array<{
+      chunkIndex: number;
+      content: string;
+      embedding: number[] | null;
+      embeddingModel: string;
+      embeddingVersion: string;
+      category: string;
+      topic?: string;
+      jobRole?: string;
+      company?: string;
+      sourceUrl?: string;
+      sourceType?: string;
+      documentTitle: string;
+      metadata?: Record<string, any>;
+    }> = [];
+
+    for (let i = 0; i < chunks.length; i++) {
+      const chunkContent = chunks[i];
+      let embedding: number[] | null = null;
+      try {
+        embedding = await generateEmbedding(chunkContent);
+      } catch (embErr) {
+        console.warn(`[RAG] Embedding warning on chunk ${i}:`, embErr instanceof Error ? embErr.message : embErr);
+      }
+      localChunks.push({
+        chunkIndex: i,
         content: chunkContent,
-        token_estimate: Math.ceil(chunkContent.length / 4),
         embedding,
-        category: input.category || 'General',
-        topic: input.topic || null,
-        job_role: input.jobRole || null,
-        company: input.company || null,
-        source_url: input.sourceUrl || null,
-        source_type: input.sourceType || 'upload',
-        document_title: input.title,
-        metadata: { ...(input.metadata || {}), chunk_index: i },
-        updated_at: new Date().toISOString(),
+        embeddingModel: embConfig.model,
+        embeddingVersion: EMBEDDING_VERSION,
+        category: resolvedCategory,
+        topic: input.topic,
+        jobRole: input.jobRole,
+        company: input.company,
+        sourceUrl: input.sourceUrl,
+        sourceType: input.sourceType || 'upload',
+        documentTitle: input.title,
+        metadata: {
+          ...(input.metadata || {}),
+          chunk_index: i,
+          embedding_model: embConfig.model,
+          embedding_version: EMBEDDING_VERSION,
+        },
       });
     }
 
-    const { error: chunkErr } = await (db as any).from('knowledge_chunks').insert(rows);
-    if (chunkErr) throw new Error(chunkErr.message || 'Failed to store knowledge chunks');
+    localKnowledgeStore.saveChunksAndEmbeddings({
+      documentId: insertedLocal.id,
+      chunks: localChunks,
+    });
 
-    await (db as any).from('knowledge_documents').update({
-      status: 'indexed',
-      chunk_count: rows.length,
-      error_message: null,
-      updated_at: new Date().toISOString(),
-    }).eq('id', inserted.id);
+    // 3. Best-effort sync to Supabase if service role is configured
+    if (hasSupabaseServiceRole()) {
+      try {
+        const db = getAdminClient();
+        if (db) {
+          const { data: existingCloud } = await (db as any)
+            .from('knowledge_documents')
+            .select('id')
+            .eq('content_hash', contentHash)
+            .maybeSingle();
+
+          if (!existingCloud) {
+            const { data: cloudDoc } = await (db as any)
+              .from('knowledge_documents')
+              .insert({
+                title: input.title,
+                category: resolvedCategory,
+                topic: input.topic || null,
+                job_role: input.jobRole || null,
+                company: input.company || null,
+                source_url: input.sourceUrl || null,
+                source_type: input.sourceType || 'upload',
+                file_name: input.fileName || null,
+                file_type: input.fileType || null,
+                file_size_bytes: input.fileSizeBytes || null,
+                content_hash: contentHash,
+                status: 'indexed',
+                chunk_count: localChunks.length,
+                last_verified_date: input.lastVerifiedDate || new Date().toISOString(),
+                metadata: input.metadata || {},
+              })
+              .select('id')
+              .single();
+
+            if (cloudDoc?.id) {
+              const cloudRows = localChunks
+                .filter((c) => Array.isArray(c.embedding))
+                .map((c) => ({
+                  document_id: cloudDoc.id,
+                  chunk_index: c.chunkIndex,
+                  content: c.content,
+                  token_estimate: Math.ceil(c.content.length / 4),
+                  embedding: c.embedding,
+                  category: c.category,
+                  topic: c.topic || null,
+                  job_role: c.jobRole || null,
+                  company: c.company || null,
+                  source_url: c.sourceUrl || null,
+                  source_type: c.sourceType || 'upload',
+                  document_title: c.documentTitle,
+                  metadata: c.metadata || {},
+                }));
+              if (cloudRows.length > 0) {
+                await (db as any).from('knowledge_chunks').insert(cloudRows);
+              }
+            }
+          }
+        }
+      } catch (cloudErr) {
+        console.warn('[RAG] Cloud Supabase sync skipped:', cloudErr instanceof Error ? cloudErr.message : cloudErr);
+      }
+    }
 
     return {
       duplicate: false,
-      document: { ...inserted, status: 'indexed', chunk_count: rows.length },
-      chunksIndexed: rows.length,
-      embedding: getEmbeddingConfig(),
+      document: { ...insertedLocal, status: 'indexed', chunk_count: localChunks.length },
+      chunksIndexed: localChunks.length,
+      embeddingsGenerated: localChunks.filter((c) => c.embedding !== null).length,
+      embedding: { ...embConfig, version: EMBEDDING_VERSION },
     };
   } catch (err: any) {
-    await (db as any).from('knowledge_documents').update({
-      status: 'failed',
-      error_message: err?.message || 'Ingestion failed',
-      updated_at: new Date().toISOString(),
-    }).eq('id', inserted.id);
+    localKnowledgeStore.markDocumentFailed(insertedLocal.id, err?.message || 'Ingestion failed');
     throw err;
   }
 }
@@ -259,70 +291,89 @@ export async function retrieveKnowledge(params: {
   minSimilarity?: number;
 }) {
   const query = (params.query || '').trim();
-  if (!query) return { results: [], query, filters: params.filters || {}, embedding: getEmbeddingConfig() };
+  const embConfig = getEmbeddingConfig();
+  if (!query) {
+    return { results: [], query, filters: params.filters || {}, embedding: embConfig };
+  }
 
   const started = Date.now();
-  const embedding = await generateEmbedding(query);
-  const db = await getDbClient(false);
   const filters = params.filters || {};
-  const matchCount = Math.max(1, Math.min(params.matchCount ?? 6, 12));
-  const minSimilarity = params.minSimilarity ?? 0.45;
+  const matchCount = Math.max(1, Math.min(params.matchCount ?? 5, 12));
+  const minSimilarity = params.minSimilarity ?? 0.38;
 
-  // Prefer hybrid search if hardening migration is applied; fallback to vector-only.
-  let data: any[] | null = null;
-  let error: any = null;
-  let mode: 'hybrid' | 'vector' = 'hybrid';
-  const hybrid = await (db as any).rpc('match_knowledge_chunks_hybrid', {
-    query_embedding: embedding,
-    query_text: query,
-    match_count: matchCount,
-    filter_category: filters.category || null,
-    filter_topic: filters.topic || null,
-    filter_company: filters.company || null,
-    filter_job_role: filters.jobRole || null,
-    filter_source_type: filters.sourceType || null,
-  });
-  data = hybrid.data; error = hybrid.error;
-  if (error) {
-    mode = 'vector';
-    const vec = await (db as any).rpc('match_knowledge_chunks', {
-      query_embedding: embedding,
-      match_count: matchCount,
-      filter_category: filters.category || null,
-      filter_topic: filters.topic || null,
-      filter_company: filters.company || null,
-      filter_job_role: filters.jobRole || null,
-      filter_source_type: filters.sourceType || null,
-    });
-    data = vec.data; error = vec.error;
+  let queryEmbedding: number[] | null = null;
+  try {
+    queryEmbedding = await generateEmbedding(query);
+  } catch (err) {
+    console.warn('[RAG] Query embedding failed; using keyword retrieval:', err instanceof Error ? err.message : err);
   }
-  if (error) throw new Error(error.message || 'Knowledge retrieval failed');
 
-  const results = (data || [])
-    .filter((r: any) => typeof r.similarity !== 'number' || r.similarity >= minSimilarity)
-    .map((r: any) => ({
-      id: r.id,
-      documentId: r.document_id,
-      chunkIndex: r.chunk_index,
-      content: r.content,
-      category: r.category,
-      topic: r.topic,
-      jobRole: r.job_role,
-      company: r.company,
-      sourceUrl: r.source_url,
-      sourceType: r.source_type,
-      documentTitle: r.document_title,
-      similarity: r.similarity,
-      textRank: r.text_rank ?? null,
-      hybridScore: r.hybrid_score ?? r.similarity,
-      metadata: r.metadata || {},
-    }));
+  // Try Supabase hybrid/vector RPC first if configured & embedding available
+  if (hasSupabaseServiceRole() && queryEmbedding) {
+    try {
+      const db = await createClient();
+      const hybrid = await (db as any).rpc('match_knowledge_chunks_hybrid', {
+        query_embedding: queryEmbedding,
+        query_text: query,
+        match_count: matchCount,
+        filter_category: filters.category || null,
+        filter_topic: filters.topic || null,
+        filter_company: filters.company || null,
+        filter_job_role: filters.jobRole || null,
+        filter_source_type: filters.sourceType || null,
+      });
+      if (!hybrid.error && Array.isArray(hybrid.data) && hybrid.data.length > 0) {
+        const results = hybrid.data
+          .filter((r: any) => typeof r.similarity !== 'number' || r.similarity >= minSimilarity)
+          .map((r: any) => ({
+            id: r.id,
+            documentId: r.document_id,
+            chunkIndex: r.chunk_index,
+            content: r.content,
+            category: r.category,
+            topic: r.topic,
+            jobRole: r.job_role,
+            company: r.company,
+            sourceUrl: r.source_url,
+            sourceType: r.source_type,
+            documentTitle: r.document_title,
+            similarity: r.similarity,
+            textRank: r.text_rank ?? null,
+            hybridScore: r.hybrid_score ?? r.similarity,
+            metadata: r.metadata || {},
+          }));
+        if (results.length > 0) {
+          return { results, query, filters, embedding: embConfig, matchCount, mode: 'supabase_hybrid', latencyMs: Date.now() - started };
+        }
+      }
+    } catch {
+      // fall through to local SQLite hybrid search
+    }
+  }
 
-  console.info('[RAG] retrieval', { mode, query: query.slice(0, 80), matchCount, returned: results.length, ms: Date.now() - started });
-  return { results, query, filters, embedding: getEmbeddingConfig(), matchCount, mode, latencyMs: Date.now() - started };
+  const localResults = localKnowledgeStore.hybridSearch({
+    query,
+    queryEmbedding,
+    matchCount,
+    minSimilarity,
+    filters,
+  });
+
+  return {
+    results: localResults,
+    query,
+    filters,
+    embedding: embConfig,
+    matchCount,
+    mode: queryEmbedding ? 'local_hybrid' : 'local_keyword',
+    latencyMs: Date.now() - started,
+  };
 }
 
-export function buildKnowledgeContext(results: Array<{ content: string; documentTitle?: string; topic?: string; category?: string; sourceUrl?: string; similarity?: number }>, maxChars = 3500) {
+export function buildKnowledgeContext(
+  results: Array<{ content: string; documentTitle?: string; topic?: string; category?: string; sourceUrl?: string; similarity?: number }>,
+  maxChars = 3500
+) {
   let out = '';
   for (let i = 0; i < results.length; i++) {
     const r = results[i];
@@ -335,161 +386,48 @@ export function buildKnowledgeContext(results: Array<{ content: string; document
 }
 
 export async function listKnowledgeDocuments(limit = 200) {
-  const db = await getDbClient(true);
-  const q = (db as any).from('knowledge_documents').select('*').order('created_at', { ascending: false }).limit(limit);
-  const { data, error } = await q;
-  if (error) throw new Error(error.message);
-  return (data || []).map((d: any) => ({
-    ...d,
-    verification_status: d.verification_status || d.metadata?.verificationStatus || 'unverified',
-  }));
+  return localKnowledgeStore.listDocuments(limit);
 }
 
 export async function updateKnowledgeDocument(id: string, patch: any) {
-  const db = await getDbClient(true);
-  const updates: any = { updated_at: new Date().toISOString() };
-  const map: Record<string, string> = {
-    title: 'title', category: 'category', topic: 'topic', jobRole: 'job_role', company: 'company',
-    sourceUrl: 'source_url', sourceType: 'source_type', lastVerifiedDate: 'last_verified_date', status: 'status',
-    verificationStatus: 'verification_status', verificationNotes: 'verification_notes',
-  };
-  for (const [k, col] of Object.entries(map)) {
-    if (patch[k] !== undefined) updates[col] = patch[k] === '' ? null : patch[k];
-  }
-  const { data: existingDoc } = await (db as any).from('knowledge_documents').select('metadata,version,verification_status').eq('id', id).maybeSingle();
-  if (patch.metadata && typeof patch.metadata === 'object') {
-    updates.metadata = { ...(existingDoc?.metadata || {}), ...patch.metadata };
-  }
-  if (patch.bumpVersion) updates.version = (existingDoc?.version || 1) + 1;
-  if (updates.verification_status === 'verified') { updates.verified_at = new Date().toISOString(); if (patch.verifiedBy) updates.verified_by = patch.verifiedBy; }
-  if (updates.verification_status && updates.verification_status !== 'verified') { updates.verified_at = null; }
-
-  // If content is provided, reindex safely: build new chunks, insert, then swap.
-  if (typeof patch.content === 'string' && patch.content.trim()) {
-    return await reindexKnowledgeDocument(id, { ...patch, ...updatesInputFromPatch(patch) }, patch.content, patch.updatedBy);
-  }
-
-  const { data, error } = await (db as any).from('knowledge_documents').update(updates).eq('id', id).select('*').single();
-  if (error) throw new Error(error.message);
-  return { document: data };
-}
-
-function updatesInputFromPatch(patch: any): Partial<KnowledgeDocumentInput> {
-  return {
-    title: patch.title, category: patch.category, topic: patch.topic, jobRole: patch.jobRole,
-    company: patch.company, sourceUrl: patch.sourceUrl, sourceType: patch.sourceType,
-    lastVerifiedDate: patch.lastVerifiedDate, metadata: patch.metadata,
-  };
-}
-
-async function reindexKnowledgeDocument(id: string, inputPatch: Partial<KnowledgeDocumentInput>, content: string, updatedBy?: string | null) {
-  const db = await getDbClient(true);
-  const { data: doc, error: docErr } = await (db as any).from('knowledge_documents').select('*').eq('id', id).single();
-  if (docErr || !doc) throw new Error(docErr?.message || 'Document not found');
-
-  const merged: KnowledgeDocumentInput = {
-    title: inputPatch.title ?? doc.title,
-    category: inputPatch.category ?? doc.category,
-    topic: inputPatch.topic ?? doc.topic ?? undefined,
-    jobRole: inputPatch.jobRole ?? doc.job_role ?? undefined,
-    company: inputPatch.company ?? doc.company ?? undefined,
-    sourceUrl: inputPatch.sourceUrl ?? doc.source_url ?? undefined,
-    sourceType: inputPatch.sourceType ?? doc.source_type ?? 'upload',
-    fileName: doc.file_name ?? undefined,
-    fileType: doc.file_type ?? undefined,
-    fileSizeBytes: doc.file_size_bytes ?? undefined,
-    lastVerifiedDate: inputPatch.lastVerifiedDate ?? doc.last_verified_date ?? undefined,
-    metadata: { ...(doc.metadata || {}), ...(inputPatch.metadata || {}) },
-  };
-  const clean = cleanText(content);
-  if (!clean) throw new Error('Document content is empty');
-  const newHash = hashContent(`${merged.title}\n${clean}`);
-
-  // Mark processing but keep old chunks until new ones are stored
-  await (db as any).from('knowledge_documents').update({ status: 'processing', error_message: null, updated_at: new Date().toISOString() }).eq('id', id);
-
-  try {
-    const chunks = chunkText(clean).slice(0, 60);
-    if (!chunks.length) throw new Error('No chunks generated from document');
-    const rows: any[] = [];
-    for (let i = 0; i < chunks.length; i++) {
-      const chunkContent = chunks[i];
-      const embedding = await generateEmbedding(chunkContent);
-      rows.push({
-        document_id: id,
-        chunk_index: 100000 + i, // temp indexes to avoid unique conflict
-        content: chunkContent,
-        token_estimate: Math.ceil(chunkContent.length / 4),
-        embedding,
-        category: merged.category || 'General',
-        topic: merged.topic || null,
-        job_role: merged.jobRole || null,
-        company: merged.company || null,
-        source_url: merged.sourceUrl || null,
-        source_type: merged.sourceType || 'upload',
-        document_title: merged.title,
-        metadata: { ...(merged.metadata || {}), chunk_index: i, version: (doc.version || 1) + 1 },
-        updated_at: new Date().toISOString(),
-      });
-    }
-
-    const { error: insErr } = await (db as any).from('knowledge_chunks').insert(rows);
-    if (insErr) throw new Error(insErr.message || 'Failed to store new chunks');
-
-    // Delete old chunks and renumber new ones
-    const { error: delOldErr } = await (db as any).from('knowledge_chunks').delete().eq('document_id', id).lt('chunk_index', 100000);
-    if (delOldErr) throw new Error(delOldErr.message || 'Failed to remove old chunks');
-
-    // Renumber temp chunks
-    for (let i = 0; i < rows.length; i++) {
-      await (db as any).from('knowledge_chunks').update({ chunk_index: i }).eq('document_id', id).eq('chunk_index', 100000 + i);
-    }
-
-    const { data: updated, error: upErr } = await (db as any).from('knowledge_documents').update({
-      title: merged.title, category: merged.category, topic: merged.topic || null, job_role: merged.jobRole || null,
-      company: merged.company || null, source_url: merged.sourceUrl || null, source_type: merged.sourceType || doc.source_type,
-      content_hash: newHash, status: 'indexed', chunk_count: rows.length, error_message: null,
-      version: (doc.version || 1) + 1, last_verified_date: merged.lastVerifiedDate || doc.last_verified_date,
-      metadata: { ...(merged.metadata || {}), last_reindexed_at: new Date().toISOString(), last_reindexed_by: updatedBy || null },
-      updated_at: new Date().toISOString(),
-    }).eq('id', id).select('*').single();
-    if (upErr) throw new Error(upErr.message);
-
-    return { document: updated, chunksIndexed: rows.length, reindexed: true };
-  } catch (err: any) {
-    // Cleanup temp chunks if any
-    await (db as any).from('knowledge_chunks').delete().eq('document_id', id).gte('chunk_index', 100000);
-    await (db as any).from('knowledge_documents').update({ status: 'failed', error_message: err?.message || 'Reindex failed', updated_at: new Date().toISOString() }).eq('id', id);
-    throw err;
-  }
+  const updated = localKnowledgeStore.updateDocument(id, patch);
+  return { document: updated };
 }
 
 export async function reprocessKnowledgeDocument(id: string, requestedBy?: string | null) {
-  const db = await getDbClient(true);
-  const { data: doc, error } = await (db as any).from('knowledge_documents').select('*').eq('id', id).single();
-  if (error || !doc) throw new Error(error?.message || 'Document not found');
-
-  // Reconstruct content from existing chunks (ordered). For file-based docs without stored raw content, this is the safest fallback.
-  const { data: chunks, error: chunkErr } = await (db as any)
-    .from('knowledge_chunks')
-    .select('chunk_index, content')
-    .eq('document_id', id)
-    .order('chunk_index', { ascending: true });
-  if (chunkErr) throw new Error(chunkErr.message);
-  const content = (chunks || []).map((c: any) => String(c.content || '')).join('\n\n').trim();
+  const found = localKnowledgeStore.getDocumentWithChunks(id);
+  if (!found) throw new Error('Document not found');
+  const content = found.chunks.map((c: any) => String(c.content || '')).join('\n\n').trim();
   if (!content) throw new Error('No existing chunk content available to reprocess. Please re-upload the document.');
 
-  return await reindexKnowledgeDocument(id, {
-    title: doc.title, category: doc.category, topic: doc.topic, jobRole: doc.job_role, company: doc.company,
-    sourceUrl: doc.source_url, sourceType: doc.source_type, lastVerifiedDate: doc.last_verified_date, metadata: doc.metadata || {},
-  }, content, requestedBy);
+  const embConfig = getEmbeddingConfig();
+  const chunks = chunkText(content).slice(0, 60);
+  const rebuilt = [];
+  for (let i = 0; i < chunks.length; i++) {
+    let embedding: number[] | null = null;
+    try {
+      embedding = await generateEmbedding(chunks[i]);
+    } catch {}
+    rebuilt.push({
+      chunkIndex: i,
+      content: chunks[i],
+      embedding,
+      embeddingModel: embConfig.model,
+      embeddingVersion: EMBEDDING_VERSION,
+      category: found.doc.category || 'General',
+      topic: found.doc.topic || undefined,
+      jobRole: found.doc.job_role || undefined,
+      company: found.doc.company || undefined,
+      sourceUrl: found.doc.source_url || undefined,
+      sourceType: found.doc.source_type || 'upload',
+      documentTitle: found.doc.title,
+      metadata: { ...(found.doc.metadata || {}), reprocessedBy: requestedBy || null },
+    });
+  }
+  localKnowledgeStore.saveChunksAndEmbeddings({ documentId: id, chunks: rebuilt });
+  return { document: localKnowledgeStore.getDocumentWithChunks(id)?.doc, chunksIndexed: rebuilt.length, reindexed: true };
 }
 
 export async function deleteKnowledgeDocument(id: string) {
-  const db = await getDbClient(true);
-  // chunks cascade via FK, but be explicit for safety/auditability
-  await (db as any).from('knowledge_chunks').delete().eq('document_id', id);
-  const { error } = await (db as any).from('knowledge_documents').delete().eq('id', id);
-  if (error) throw new Error(error.message);
-  return { deleted: true, id };
+  return localKnowledgeStore.deleteDocument(id);
 }

@@ -297,6 +297,142 @@ function getDb(): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_itp_user_topic ON interview_topic_performance(user_id, topic);
     CREATE INDEX IF NOT EXISTS idx_idc_session ON interview_difficulty_changes(session_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_iqh_session ON interview_question_history(session_id, created_at);
+
+    -- Phase 2-7: Automated Interview Knowledge Engine (SQLite local store + Supabase sync)
+    CREATE TABLE IF NOT EXISTS knowledge_sources (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      domain TEXT NOT NULL,
+      url TEXT NOT NULL,
+      source_group TEXT NOT NULL,
+      category TEXT NOT NULL,
+      company TEXT,
+      crawl_strategy TEXT NOT NULL DEFAULT 'html',
+      license TEXT NOT NULL DEFAULT 'Public Educational',
+      permission_status TEXT NOT NULL DEFAULT 'permitted',
+      verified INTEGER NOT NULL DEFAULT 1,
+      last_checked_at TEXT,
+      last_status TEXT,
+      notes TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS knowledge_documents (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL,
+      topic TEXT,
+      job_role TEXT,
+      company TEXT,
+      source_url TEXT,
+      source_type TEXT NOT NULL DEFAULT 'upload',
+      file_name TEXT,
+      file_type TEXT,
+      file_size_bytes INTEGER,
+      content_hash TEXT,
+      version INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'pending',
+      error_message TEXT,
+      chunk_count INTEGER NOT NULL DEFAULT 0,
+      uploaded_by TEXT,
+      upload_date TEXT DEFAULT CURRENT_TIMESTAMP,
+      last_verified_date TEXT,
+      verification_status TEXT DEFAULT 'unverified',
+      verification_notes TEXT,
+      metadata TEXT DEFAULT '{}',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_kd_content_hash ON knowledge_documents(content_hash) WHERE content_hash IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_kd_category ON knowledge_documents(category);
+    CREATE INDEX IF NOT EXISTS idx_kd_status ON knowledge_documents(status);
+
+    CREATE TABLE IF NOT EXISTS knowledge_chunks (
+      id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      chunk_index INTEGER NOT NULL,
+      content TEXT NOT NULL,
+      token_estimate INTEGER,
+      embedding TEXT,
+      embedding_model TEXT DEFAULT 'gemini-embedding-001',
+      embedding_version TEXT DEFAULT 'v1',
+      category TEXT NOT NULL,
+      topic TEXT,
+      job_role TEXT,
+      company TEXT,
+      source_url TEXT,
+      source_type TEXT,
+      document_title TEXT,
+      metadata TEXT DEFAULT '{}',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(document_id, chunk_index)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_kc_doc_id ON knowledge_chunks(document_id);
+    CREATE INDEX IF NOT EXISTS idx_kc_category ON knowledge_chunks(category);
+
+    CREATE TABLE IF NOT EXISTS knowledge_embeddings (
+      id TEXT PRIMARY KEY,
+      chunk_id TEXT NOT NULL,
+      document_id TEXT NOT NULL,
+      embedding_model TEXT NOT NULL DEFAULT 'gemini-embedding-001',
+      embedding_version TEXT NOT NULL DEFAULT 'v1',
+      dimensions INTEGER NOT NULL DEFAULT 1536,
+      embedding TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(chunk_id, embedding_model, embedding_version)
+    );
+
+    CREATE TABLE IF NOT EXISTS generated_interview_questions (
+      id TEXT PRIMARY KEY,
+      document_id TEXT,
+      topic TEXT NOT NULL,
+      subtopic TEXT,
+      question TEXT NOT NULL,
+      correct_answer TEXT NOT NULL,
+      detailed_explanation TEXT NOT NULL,
+      beginner_explanation TEXT NOT NULL,
+      real_world_example TEXT,
+      difficulty_level TEXT NOT NULL DEFAULT 'Intermediate',
+      expected_interview_level TEXT NOT NULL DEFAULT 'Fresher / Campus Placement',
+      question_type TEXT NOT NULL DEFAULT 'conceptual',
+      related_concepts TEXT DEFAULT '[]',
+      keywords TEXT DEFAULT '[]',
+      programming_language TEXT,
+      job_role TEXT,
+      company TEXT,
+      coding_details TEXT,
+      original_source TEXT,
+      source_url TEXT,
+      license_metadata TEXT,
+      is_ai_generated INTEGER NOT NULL DEFAULT 1,
+      validation_status TEXT NOT NULL DEFAULT 'validated',
+      last_verified_date TEXT DEFAULT CURRENT_TIMESTAMP,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_gq_topic ON generated_interview_questions(topic);
+    CREATE INDEX IF NOT EXISTS idx_gq_company ON generated_interview_questions(company);
+
+    CREATE TABLE IF NOT EXISTS ingestion_jobs (
+      id TEXT PRIMARY KEY,
+      job_type TEXT NOT NULL DEFAULT 'discovery',
+      status TEXT NOT NULL DEFAULT 'queued',
+      source_id TEXT,
+      target_url TEXT,
+      documents_discovered INTEGER NOT NULL DEFAULT 0,
+      documents_indexed INTEGER NOT NULL DEFAULT 0,
+      documents_skipped INTEGER NOT NULL DEFAULT 0,
+      documents_failed INTEGER NOT NULL DEFAULT 0,
+      error_message TEXT,
+      logs TEXT DEFAULT '[]',
+      triggered_by TEXT,
+      started_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      completed_at TEXT
+    );
   `);
 
   // Seed default interview question bank if not already seeded
@@ -1232,5 +1368,9 @@ export const nodeDb = {
     };
   },
 };
+
+export function getSqliteDb() {
+  return getDb();
+}
 
 export const practiceDb = nodeDb;

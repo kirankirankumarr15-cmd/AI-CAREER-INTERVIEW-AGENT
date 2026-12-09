@@ -126,6 +126,7 @@ export async function POST(req: Request) {
     } catch {}
 
     // 2. Retrieve relevant knowledge (RAG) - non-blocking on failure
+    const retrievalStartMs = Date.now();
     let knowledgeContext = '';
     let knowledgeSources: any[] = [];
     try {
@@ -151,8 +152,10 @@ export async function POST(req: Request) {
     } catch (ragErr) {
       console.warn('[InterviewTurn] RAG retrieval warning:', ragErr);
     }
+    const retrievalLatencyMs = Date.now() - retrievalStartMs;
 
     // 3. Intelligent Multi-Rubric Evaluation (Technical accuracy, Relevance, Communication, Structure, Problem-solving)
+    const llmStartMs = Date.now();
     const evaluation = await evaluateAnswerIntelligently({
       questionText: lastQuestion,
       category: lastQuestionCategory,
@@ -208,6 +211,7 @@ export async function POST(req: Request) {
       knowledgeContext,
       conversationHistory,
     });
+    const llmLatencyMs = Date.now() - llmStartMs;
 
     // 4. Save current turn to SQLite + conversational memory
     const currentTurnId = `turn_${sessionId}_${turnIndex}`;
@@ -366,6 +370,7 @@ export async function POST(req: Request) {
       acknowledgment: adaptiveResult.acknowledgment,
       answer_analysis: adaptiveResult.answerAnalysis,
       score: evaluation.overallScore,
+      score_out_of_10: Number((evaluation.overallScore / 10).toFixed(1)),
       feedback: adaptiveResult.feedback,
       next_question: adaptiveResult.nextQuestionText,
       difficulty: adaptiveResult.difficultyLabel,
@@ -375,6 +380,12 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       conversation,
+      performance: {
+        retrievalLatencyMs,
+        llmLatencyMs,
+        totalLatencyMs: Date.now() - startMs,
+        ragChunksReturned: knowledgeSources.length,
+      },
       next: {
         questionText: adaptiveResult.nextQuestionText,
         category: adaptiveResult.category,
