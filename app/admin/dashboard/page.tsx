@@ -106,6 +106,10 @@ export default function AdminDashboardPage() {
 
   useEffect(() => {
     fetchPracticeData();
+    const interval = setInterval(() => {
+      fetchPracticeData();
+    }, 70_000);
+    return () => clearInterval(interval);
   }, [fetchPracticeData]);
 
   if (loading && !data && !practiceData) {
@@ -236,14 +240,20 @@ export default function AdminDashboardPage() {
               {practiceData?.dataSource === 'local' ? ' Source: Institutional Sync.' : ''}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={fetchPracticeData}
-            className="px-3 py-2 rounded-lg bg-white border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-2"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 text-blue-600 ${practiceLoading ? 'animate-spin' : ''}`} />
-            Refresh activity
-          </button>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              Auto-updates every 70s
+            </span>
+            <button
+              type="button"
+              onClick={fetchPracticeData}
+              className="px-3 py-2 rounded-lg bg-white border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-2"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 text-blue-600 ${practiceLoading ? 'animate-spin' : ''}`} />
+              Refresh activity
+            </button>
+          </div>
         </div>
 
         {practiceError && (
