@@ -68,6 +68,7 @@ function getEmailConfig(): EmailCredentials {
 }
 
 export function isEmailConfigured(): boolean {
+  if (process.env.RESEND_API_KEY) return true;
   const config = getEmailConfig();
   return Boolean(
     config.gmailUser &&
@@ -82,6 +83,13 @@ export function getEmailConfigStatus(): {
   gmailUser?: string;
   provider: string;
 } {
+  if (process.env.RESEND_API_KEY) {
+    return {
+      configured: true,
+      gmailUser: process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev',
+      provider: 'resend',
+    };
+  }
   const config = getEmailConfig();
   const configured = isEmailConfigured();
   return {
@@ -143,36 +151,16 @@ export async function sendOtpEmail({
   info?: unknown;
 }> {
   const config = getEmailConfig();
+  const resendKey = process.env.RESEND_API_KEY;
 
-  if (!config.gmailUser || !config.gmailAppPassword) {
-    return {
-      success: true,
-      delivered: false,
-      error:
-        'Gmail SMTP credentials are not configured yet. Add GMAIL_USER and GMAIL_APP_PASSWORD to .env.local or app settings.',
-    };
-  }
+  const actionText =
+    purpose === 'reset'
+      ? 'Password Reset'
+      : purpose === 'signup'
+      ? 'Account Registration'
+      : 'Sign In & Authentication';
 
-  try {
-    const transporter = nodemailer.createTransport({
-      host: config.smtpHost || 'smtp.gmail.com',
-      port: config.smtpPort || 465,
-      secure: config.smtpSecure ?? true,
-      auth: {
-        user: config.gmailUser,
-        pass: config.gmailAppPassword,
-      },
-      connectionTimeout: 10000,
-    });
-
-    const actionText =
-      purpose === 'reset'
-        ? 'Password Reset'
-        : purpose === 'signup'
-        ? 'Account Registration'
-        : 'Sign In & Authentication';
-
-    const htmlContent = `
+  const htmlContent = `
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -235,7 +223,66 @@ export async function sendOtpEmail({
   </div>
 </body>
 </html>
-    `;
+  `;
+
+  if (resendKey) {
+    try {
+      const fromAddress = process.env.RESEND_FROM_EMAIL || `${config.fromName || 'PRISM AI'} <onboarding@resend.dev>`;
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: fromAddress,
+          to: [to],
+          subject: `[${code}] Your CareerPilot AI Verification Code`,
+          text: `Your CareerPilot AI verification code is: ${code}. Valid for 10 minutes. Do not share this code with anyone.`,
+          html: htmlContent,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        return { success: true, delivered: true, info: data };
+      }
+      const errData = await res.json().catch(() => ({}));
+      const errMsg = errData?.message || `Resend HTTP ${res.status}`;
+      if (!config.gmailUser || !config.gmailAppPassword) {
+        return { success: false, delivered: false, error: errMsg };
+      }
+      console.warn('[Mailer] Resend failed, falling back to Gmail SMTP:', errMsg);
+    } catch (err) {
+      if (!config.gmailUser || !config.gmailAppPassword) {
+        return {
+          success: false,
+          delivered: false,
+          error: err instanceof Error ? err.message : 'Resend delivery failed.',
+        };
+      }
+    }
+  }
+
+  if (!config.gmailUser || !config.gmailAppPassword) {
+    return {
+      success: true,
+      delivered: false,
+      error:
+        'Email credentials are not configured yet. Add RESEND_API_KEY or GMAIL_USER and GMAIL_APP_PASSWORD to .env.local.',
+    };
+  }
+
+  try {
+    const transporter = nodemailer.createTransport({
+      host: config.smtpHost || 'smtp.gmail.com',
+      port: config.smtpPort || 465,
+      secure: config.smtpSecure ?? true,
+      auth: {
+        user: config.gmailUser,
+        pass: config.gmailAppPassword,
+      },
+      connectionTimeout: 10000,
+    });
 
     const info = await transporter.sendMail({
       from: `"${config.fromName}" <${config.gmailUser}>`,
