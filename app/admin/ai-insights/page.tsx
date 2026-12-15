@@ -120,17 +120,25 @@ export default function AIInsightsPage() {
               </div>
             </div>
 
-            <div className="mt-5 flex items-center justify-between pt-4 border-t border-slate-100">
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-100">
               <span className="text-xs font-bold text-slate-500">
-                Recommended Resource: <strong className="text-slate-900">{item.suggestedModule}</strong>
+                Recommended Student Module: <strong className="text-slate-900">{item.suggestedModule}</strong>
               </span>
-              <Link
-                href={item.suggestedUrl}
-                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition-all"
-              >
-                <span>Launch Practice Module</span>
-                <ArrowRight className="h-3.5 w-3.5" />
-              </Link>
+              <div className="flex items-center gap-2">
+                <Link
+                  href="/admin/analytics/skill-gaps"
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 transition-all"
+                >
+                  <span>View Skill Gaps</span>
+                </Link>
+                <Link
+                  href="/admin/students"
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition-all"
+                >
+                  <span>View Affected Cohort</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
+              </div>
             </div>
           </div>
         ))}
