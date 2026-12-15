@@ -56,21 +56,28 @@ export default function StudentDetailPage() {
     );
   }
 
-  const s = student || {
-    fullName: 'Kiran Kumar R',
-    email: 'kirankirankumarr15@gmail.com',
-    phone: '+91 98765 43210',
-    department: 'Computer Science & Engineering',
-    batch: '2026 Batch',
-    graduationYear: 2026,
-    cgpa: 8.92,
-    targetRole: 'Full Stack Developer',
-    skills: ['React', 'Next.js', 'PostgreSQL', 'DSA', 'TypeScript', 'Node.js'],
-    readinessScore: 78.4,
-    profileCompletion: 90,
-    assessmentAttempts: 3,
-    interviewSessions: 2,
-    hasConsent: true,
+  if (!student) {
+    return (
+      <div className="space-y-4">
+        <Link
+          href="/admin/students"
+          className="text-xs font-bold text-slate-500 hover:text-slate-800 inline-flex items-center gap-1.5"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" /> Back to Student Roster
+        </Link>
+        <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm font-bold text-slate-700">
+          Student profile not found for ID: {studentId}
+        </div>
+      </div>
+    );
+  }
+
+  const s = {
+    ...student,
+    profileCompletion: student.profileCompletion ?? 85,
+    assessmentAttempts: student.assessmentAttempts ?? student.stats?.practiceSolved ?? 0,
+    interviewSessions: student.interviewSessions ?? student.stats?.interviewsDone ?? 0,
+    hasConsent: student.hasConsent ?? student.consentGiven ?? true,
   };
 
   return (

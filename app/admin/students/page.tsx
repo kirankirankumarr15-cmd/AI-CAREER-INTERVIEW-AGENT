@@ -126,10 +126,10 @@ export default function AdminStudentsPage() {
     const matchesDept =
       !selectedDept ||
       dept.includes(sel) ||
-      (sel === 'cse' && dept.includes('computer science')) ||
-      (sel === 'ise' && dept.includes('information science')) ||
-      (sel === 'ece' && dept.includes('electronics')) ||
-      (sel === 'aiml' && (dept.includes('ai') || dept.includes('machine learning')));
+      ((sel === 'cse' || sel === 'dept_cse') && dept.includes('computer science')) ||
+      ((sel === 'ise' || sel === 'dept_ise') && dept.includes('information science')) ||
+      ((sel === 'ece' || sel === 'dept_ece') && dept.includes('electronics')) ||
+      ((sel === 'aiml' || sel === 'dept_aiml') && (dept.includes('ai') || dept.includes('machine learning')));
     return matchesSearch && matchesDept;
   });
 
