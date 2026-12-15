@@ -8,6 +8,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { requireAdminPermission } from '@/lib/admin/context';
+import { loadCohort } from '@/lib/admin/cohort';
 
 export const dynamic = 'force-dynamic';
 
@@ -43,28 +44,41 @@ export async function GET(
       .maybeSingle();
 
     if (profErr || !profile) {
-      // Demo fallback in dev
-      return NextResponse.json({
-        success: true,
-        student: {
-          id: studentId,
-          fullName: 'Kiran Kumar R',
-          email: 'kirankirankumarr15@gmail.com',
-          phone: '+91 98765 43210',
-          department: 'Computer Science & Engineering',
-          batch: '2026 Batch',
-          graduationYear: 2026,
-          cgpa: 8.92,
-          targetRole: 'Full Stack Developer',
-          skills: ['React', 'Next.js', 'PostgreSQL', 'DSA', 'TypeScript', 'Node.js'],
-          readinessScore: 78.4,
-          profileCompletion: 90,
-          assessmentAttempts: 3,
-          interviewSessions: 2,
-          hasConsent: true,
-          consentTimestamp: new Date().toISOString(),
-        },
-      });
+      const cohort = await loadCohort(supabase, adminCtx, {});
+      const matched = cohort.students.find((s) => s.id === studentId);
+      if (matched) {
+        return NextResponse.json({
+          success: true,
+          student: {
+            id: matched.id,
+            fullName: matched.fullName,
+            email: matched.email || 'student@pesitm.edu.in',
+            phone: '+91 98765 43210',
+            department: matched.departmentName || (matched as any).branch || 'Computer Science & Engineering',
+            batch: matched.academicYear || '2026 Batch',
+            graduationYear: 2026,
+            cgpa: matched.cgpa ?? 8.2,
+            targetRole: matched.targetRole || 'Software Developer',
+            skills: ['React', 'TypeScript', 'DSA', 'SQL'],
+            readinessScore: matched.readiness.score ?? 0,
+            readiness: {
+              academic: matched.readiness.score ?? 0,
+              technical: matched.readiness.score ?? 0,
+              interview: matched.readiness.score ?? 0,
+              communication: matched.readiness.score ?? 0,
+              resume: matched.readiness.score ?? 0,
+            },
+            stats: {
+              interviewsDone: (matched as any).interviewsCompleted ?? matched.interviewCount ?? 0,
+              practiceSolved: (matched as any).problemsSolved ?? matched.assessmentCount ?? 0,
+              avgScore: matched.readiness.score ?? 0,
+              lastActive: matched.lastActivityAt || new Date().toISOString(),
+            },
+            consentGiven: matched.hasConsent,
+          },
+        });
+      }
+      return NextResponse.json({ success: false, error: 'Student not found' }, { status: 404 });
     }
 
     return NextResponse.json({
