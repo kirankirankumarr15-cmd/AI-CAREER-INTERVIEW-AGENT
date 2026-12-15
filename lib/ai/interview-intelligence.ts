@@ -441,6 +441,12 @@ export function buildContextualFollowUp(studentAnswer: string): { acknowledgment
       nextQuestion: `You mentioned that you're interested in ${topic}. Can you tell me about a project where you applied that?`,
     };
   }
+  if (/\b(what|how|why|can you|could you|give me|ask me|explain|tell me)\b|\?/i.test(text) && text.split(/\s+/).length <= 12) {
+    return {
+      acknowledgment: "Sure, let's keep things focused.",
+      nextQuestion: "Let's move to a core technical question: can you explain a data structure or system design concept you've used in a recent project, and why you chose it?",
+    };
+  }
   const sentence = text.split(/(?<=[.?!])\s+/).find((part) => part.split(/\s+/).length >= 6) || text;
   const clip = sentence.replace(/"/g, '').slice(0, 170);
   return {
