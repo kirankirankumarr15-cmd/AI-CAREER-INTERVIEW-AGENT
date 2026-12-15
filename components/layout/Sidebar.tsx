@@ -98,7 +98,7 @@ const navSections: NavSection[] = [
     title: 'Career & Opportunities',
     items: [
       { label: 'Job Matching', href: '/jobs', icon: Briefcase, shortcut: 'J' },
-      { label: 'Applications', href: '/applications', icon: Send, shortcut: 'A' },
+      { label: 'Apply for Jobs', href: '/applications', icon: Send, shortcut: 'A', badge: 'Live' },
       { label: 'Documents Vault', href: '/documents', icon: FolderOpen, shortcut: 'O' },
     ],
   },
