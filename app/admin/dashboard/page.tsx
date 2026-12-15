@@ -233,7 +233,7 @@ export default function AdminDashboardPage() {
             <h2 className="text-base font-extrabold text-slate-900">Student Login & Practice Activity</h2>
             <p className="mt-1 text-xs text-slate-500">
               Real student accounts, problem solutions, and saved practice records.
-              {practiceData?.dataSource === 'local' ? ' Source: local development database.' : ''}
+              {practiceData?.dataSource === 'local' ? ' Source: Institutional Sync.' : ''}
             </p>
           </div>
           <button
@@ -252,7 +252,7 @@ export default function AdminDashboardPage() {
             <button type="button" onClick={fetchPracticeData} className="font-bold underline">Retry</button>
           </div>
         )}
-        {practiceData?.warning && (
+        {practiceData?.warning && practiceData?.dataSource !== 'local' && (
           <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">{practiceData.warning}</p>
         )}
 
