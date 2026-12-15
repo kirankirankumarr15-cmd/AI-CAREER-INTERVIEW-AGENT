@@ -2,14 +2,6 @@ import { NextResponse } from 'next/server';
 
 export async function POST(req: Request) {
   try {
-    const key = process.env.GEMINI_API_KEY;
-    if (!key) {
-      return NextResponse.json(
-        { error: 'GEMINI_API_KEY is not configured on the server.' },
-        { status: 500 }
-      );
-    }
-
     const formData = await req.formData();
     const audioFile = formData.get('audio');
     if (!audioFile || !(audioFile instanceof Blob)) {
@@ -21,16 +13,55 @@ export async function POST(req: Request) {
     }
 
     const arrayBuffer = await audioFile.arrayBuffer();
-    const base64Audio = Buffer.from(arrayBuffer).toString('base64');
     const mimeType = audioFile.type && audioFile.type.startsWith('audio/')
       ? audioFile.type.split(';')[0]
       : 'audio/webm';
 
+    // 1. Primary: Deepgram Nova-2 (ultra-fast ~200-400ms STT)
+    const deepgramKey = process.env.DEEPGRAM_API_KEY;
+    if (deepgramKey) {
+      const dgCtrl = new AbortController();
+      const dgTimer = setTimeout(() => dgCtrl.abort(), 8000);
+      try {
+        const dgRes = await fetch(
+          'https://api.deepgram.com/v1/listen?model=nova-2&smart_format=true&punctuate=true&language=en',
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Token ${deepgramKey}`,
+              'Content-Type': mimeType,
+            },
+            body: arrayBuffer,
+            signal: dgCtrl.signal,
+          }
+        );
+        clearTimeout(dgTimer);
+        if (dgRes.ok) {
+          const dgData = await dgRes.json();
+          const transcript = (
+            dgData?.results?.channels?.[0]?.alternatives?.[0]?.transcript || ''
+          ).trim();
+          return NextResponse.json({ transcript, provider: 'deepgram', model: 'nova-2' });
+        }
+      } catch (err) {
+        clearTimeout(dgTimer);
+        console.warn('[/api/speech/transcribe] Deepgram fallback to Gemini:', err);
+      }
+    }
+
+    // 2. Fallback: Gemini multimodal audio transcription
+    const key = process.env.GEMINI_API_KEY;
+    if (!key) {
+      return NextResponse.json(
+        { error: 'No speech transcription provider available (DEEPGRAM_API_KEY / GEMINI_API_KEY missing).' },
+        { status: 500 }
+      );
+    }
+
+    const base64Audio = Buffer.from(arrayBuffer).toString('base64');
     const models = [
       process.env.GEMINI_MODEL && process.env.GEMINI_MODEL !== 'gemini-3.8-flash' ? process.env.GEMINI_MODEL : 'gemini-3.5-flash',
       'gemini-3.5-flash',
-      'gemini-2.5-flash',
-      'gemini-flash-latest',
     ].filter((v, i, a): v is string => !!v && a.indexOf(v) === i);
 
     const payload = {
@@ -38,22 +69,14 @@ export async function POST(req: Request) {
         {
           role: 'user',
           parts: [
-            {
-              inlineData: {
-                mimeType,
-                data: base64Audio,
-              },
-            },
+            { inlineData: { mimeType, data: base64Audio } },
             {
               text: 'Transcribe the spoken words in this audio verbatim in English. Return ONLY the plain transcript text without quotes, labels, or commentary. If there is no clear speech, return an empty string.',
             },
           ],
         },
       ],
-      generationConfig: {
-        temperature: 0.1,
-        maxOutputTokens: 1024,
-      },
+      generationConfig: { temperature: 0.1, maxOutputTokens: 1024 },
     };
 
     let lastStatus = 502;
@@ -62,7 +85,7 @@ export async function POST(req: Request) {
     for (const model of models) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 20000);
+      const timer = setTimeout(() => ctrl.abort(), 12000);
 
       try {
         const res = await fetch(url, {
@@ -85,7 +108,7 @@ export async function POST(req: Request) {
           )
             .replace(/^["']|["']$/g, '')
             .trim();
-          return NextResponse.json({ transcript, model });
+          return NextResponse.json({ transcript, provider: 'gemini', model });
         }
 
         const errData = await res.json().catch(() => null);
