@@ -64,7 +64,20 @@ export default function ApplicationsPage() {
       }
       if (jobsRes.ok) {
         const jData = await jobsRes.json();
-        setLiveJobs((jData.jobs || []).slice(0, 12));
+        const cached = jData.jobs || [];
+        if (cached.length > 0) {
+          setLiveJobs(cached.slice(0, 12));
+        } else {
+          const discoverRes = await fetch('/api/jobs/discover', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query: 'Software Developer', maxResults: 20 }),
+          });
+          if (discoverRes.ok) {
+            const dData = await discoverRes.json();
+            setLiveJobs((dData.jobs || []).slice(0, 12));
+          }
+        }
       }
     } finally {
       setLoading(false);
