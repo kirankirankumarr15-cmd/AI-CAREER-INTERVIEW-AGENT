@@ -169,7 +169,8 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen relative flex flex-col items-center justify-center p-4 py-12 font-sans bg-[#F8FAFC] overflow-y-auto">
+    <div className="min-h-screen relative flex flex-col items-center justify-center p-4 py-12 font-sans bg-[#070B18] bg-[url('/images/login-bg.jpg')] bg-cover bg-center bg-no-repeat overflow-y-auto">
+      <div className="absolute inset-0 bg-slate-950/35 pointer-events-none" />
       {/* Main Container */}
       <div className="relative z-10 w-full max-w-[440px] my-auto">
         <div className="bg-white rounded-3xl shadow-xl border border-slate-200 p-8 sm:p-10 space-y-6">
