@@ -271,6 +271,52 @@ export default function ApplicationsPage() {
         )}
       </div>
 
+      {/* Featured Companies Strip (from live discovered jobs) */}
+      {liveJobs.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold text-slate-900">Featured Hiring Companies</h2>
+            <a href="/jobs" className="text-xs font-bold text-blue-600 hover:underline">
+              View all jobs →
+            </a>
+          </div>
+          <div className="flex gap-3 overflow-x-auto pb-2">
+            {Array.from(
+              liveJobs.reduce((map, job) => {
+                const key = job.company || 'Company';
+                if (!map.has(key)) map.set(key, { company: key, count: 0, sampleRole: job.title, applyUrl: job.applyUrl });
+                map.get(key).count += 1;
+                return map;
+              }, new Map<string, any>()).values()
+            )
+              .slice(0, 8)
+              .map((c: any) => (
+                <div
+                  key={c.company}
+                  className="min-w-[200px] max-w-[210px] border border-slate-200 rounded-2xl p-4 flex flex-col items-center text-center justify-between gap-2.5 shrink-0 bg-slate-50/40"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-blue-600 text-white font-black text-sm flex items-center justify-center shadow-sm">
+                    {c.company.slice(0, 2).toUpperCase()}
+                  </div>
+                  <div className="bg-amber-50/70 border border-amber-100 rounded-xl px-3 py-1.5 w-full">
+                    <div className="text-xs font-extrabold text-slate-900 truncate">{c.company}</div>
+                    <div className="text-[10px] text-slate-500 font-semibold">{c.count} live {c.count === 1 ? 'role' : 'roles'}</div>
+                  </div>
+                  <p className="text-[11px] text-slate-500 line-clamp-2">{c.sampleRole}</p>
+                  <a
+                    href={c.applyUrl || '/jobs'}
+                    target={c.applyUrl ? '_blank' : undefined}
+                    rel={c.applyUrl ? 'noreferrer' : undefined}
+                    className="px-4 py-1.5 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold transition-colors"
+                  >
+                    View jobs
+                  </a>
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
+
       {/* Live Job Applications Ready to Apply */}
       {liveJobs.length > 0 && (
         <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-3">
