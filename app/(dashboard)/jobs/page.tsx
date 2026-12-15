@@ -315,6 +315,17 @@ export default function JobsPage() {
                   >
                     <Send className="h-3.5 w-3.5" /> Prepare Application
                   </button>
+                  {activeJob.applyUrl && (
+                    <button
+                      onClick={async () => {
+                        await prepareApplication(activeJob);
+                        window.open(activeJob.applyUrl, '_blank', 'noopener,noreferrer');
+                      }}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" /> Apply Now
+                    </button>
+                  )}
                   <a
                     href={activeJob.applyUrl}
                     target="_blank"
