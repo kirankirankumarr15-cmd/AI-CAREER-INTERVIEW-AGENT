@@ -356,9 +356,34 @@ export default function JobsPage() {
                             >
                               <Bookmark className="h-4 w-4" fill={isSaved ? 'currentColor' : 'none'} />
                             </button>
-                            <div className="w-12 h-12 rounded-xl bg-blue-600 text-white font-black text-base flex items-center justify-center shadow-sm">
-                              {c.company.slice(0, 2).toUpperCase()}
-                            </div>
+                            {(() => {
+                              const slug = c.company
+                                .toLowerCase()
+                                .replace(/\b(inc|llc|gmbh|ltd|corp|co|technologies|digital|international|solutions)\b\.?/g, '')
+                                .replace(/[^a-z0-9]/g, '');
+                              const logoUrl = slug ? `https://logo.clearbit.com/${slug}.com` : '';
+                              return (
+                                <>
+                                  {logoUrl && (
+                                    <img
+                                      src={logoUrl}
+                                      alt={c.company}
+                                      className="h-11 max-w-[130px] object-contain"
+                                      onError={(e) => {
+                                        e.currentTarget.style.display = 'none';
+                                        const fallback = e.currentTarget.nextElementSibling as HTMLElement | null;
+                                        if (fallback) fallback.classList.remove('hidden');
+                                      }}
+                                    />
+                                  )}
+                                  <div
+                                    className={`${logoUrl ? 'hidden' : ''} w-12 h-12 rounded-xl bg-blue-600 text-white font-black text-base flex items-center justify-center shadow-sm`}
+                                  >
+                                    {c.company.slice(0, 2).toUpperCase()}
+                                  </div>
+                                </>
+                              );
+                            })()}
                           </div>
                           <div className="border-t border-slate-100 px-4 py-3 flex items-center justify-between gap-2">
                             <div className="min-w-0">

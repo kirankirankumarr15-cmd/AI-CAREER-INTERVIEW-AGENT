@@ -293,9 +293,34 @@ export default function ApplicationsPage() {
                     key={c.company}
                     className="min-w-[215px] max-w-[215px] bg-white border border-slate-200 rounded-2xl p-5 flex flex-col items-center text-center justify-between gap-3 shrink-0 shadow-sm hover:shadow-md transition-shadow"
                   >
-                    <div className="w-11 h-11 rounded-xl bg-blue-600 text-white font-black text-sm flex items-center justify-center shadow-sm">
-                      {c.company.slice(0, 2).toUpperCase()}
-                    </div>
+                    {(() => {
+                      const slug = c.company
+                        .toLowerCase()
+                        .replace(/\b(inc|llc|gmbh|ltd|corp|co|technologies|digital|international|solutions)\b\.?/g, '')
+                        .replace(/[^a-z0-9]/g, '');
+                      const logoUrl = slug ? `https://logo.clearbit.com/${slug}.com` : '';
+                      return (
+                        <div className="h-11 flex items-center justify-center">
+                          {logoUrl && (
+                            <img
+                              src={logoUrl}
+                              alt={c.company}
+                              className="h-10 max-w-[120px] object-contain"
+                              onError={(e) => {
+                                e.currentTarget.style.display = 'none';
+                                const fallback = e.currentTarget.nextElementSibling as HTMLElement | null;
+                                if (fallback) fallback.classList.remove('hidden');
+                              }}
+                            />
+                          )}
+                          <div
+                            className={`${logoUrl ? 'hidden' : ''} w-11 h-11 rounded-xl bg-blue-600 text-white font-black text-sm flex items-center justify-center shadow-sm`}
+                          >
+                            {c.company.slice(0, 2).toUpperCase()}
+                          </div>
+                        </div>
+                      );
+                    })()}
                     <div className="w-full rounded-xl bg-orange-50/70 px-3 py-2.5">
                       <div className="text-sm font-bold text-slate-900 truncate">{c.company}</div>
                       <div className="text-[11px] text-slate-500 font-medium mt-0.5 flex items-center justify-center gap-1">
