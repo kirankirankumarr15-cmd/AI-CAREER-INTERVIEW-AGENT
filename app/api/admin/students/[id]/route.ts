@@ -78,6 +78,39 @@ export async function GET(
           },
         });
       }
+      const demoRoster: Record<string, any> = {
+        PES1UG22CS101: { id: 'PES1UG22CS101', fullName: 'Aarav Sharma', email: 'aarav.cs22@pesitm.edu.in', department: 'Computer Science & Engineering', cgpa: 8.85, targetRole: 'Full Stack Developer', readinessScore: 82.5, skills: ['React', 'Next.js', 'TypeScript', 'DSA', 'SQL'] },
+        PES1UG22CS102: { id: 'PES1UG22CS102', fullName: 'Ananya Rao', email: 'ananya.cs22@pesitm.edu.in', department: 'Computer Science & Engineering', cgpa: 9.12, targetRole: 'Backend Engineer', readinessScore: 88.0, skills: ['Java', 'Spring Boot', 'PostgreSQL', 'DSA', 'Docker'] },
+        PES1UG22IS045: { id: 'PES1UG22IS045', fullName: 'Bhavana Gowda', email: 'bhavana.is22@pesitm.edu.in', department: 'Information Science & Engineering', cgpa: 8.4, targetRole: 'Software Engineer', readinessScore: 68.4, skills: ['Python', 'Django', 'SQL', 'HTML', 'CSS'] },
+        PES1UG22EC032: { id: 'PES1UG22EC032', fullName: 'Chetan Kumar', email: 'chetan.ec22@pesitm.edu.in', department: 'Electronics & Communication', cgpa: 7.9, targetRole: 'Embedded / Software Engineer', readinessScore: 54.0, skills: ['C', 'C++', 'Python', 'Linux'] },
+        PES1UG22AI014: { id: 'PES1UG22AI014', fullName: 'Divya Hegde', email: 'divya.ai22@pesitm.edu.in', department: 'AI & Machine Learning', cgpa: 8.7, targetRole: 'ML Engineer', readinessScore: 79.0, skills: ['Python', 'PyTorch', 'Scikit-Learn', 'SQL', 'NLP'] },
+      };
+      const demoMatch = demoRoster[studentId];
+      if (demoMatch) {
+        return NextResponse.json({
+          success: true,
+          student: {
+            ...demoMatch,
+            phone: '+91 98765 43210',
+            batch: '2026 Batch',
+            graduationYear: 2026,
+            readiness: {
+              academic: demoMatch.readinessScore,
+              technical: demoMatch.readinessScore,
+              interview: demoMatch.readinessScore,
+              communication: demoMatch.readinessScore,
+              resume: demoMatch.readinessScore,
+            },
+            stats: {
+              interviewsDone: 2,
+              practiceSolved: 18,
+              avgScore: demoMatch.readinessScore,
+              lastActive: new Date().toISOString(),
+            },
+            consentGiven: true,
+          },
+        });
+      }
       return NextResponse.json({ success: false, error: 'Student not found' }, { status: 404 });
     }
 

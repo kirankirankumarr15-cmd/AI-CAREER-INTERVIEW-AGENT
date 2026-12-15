@@ -121,7 +121,16 @@ export default function AdminStudentsPage() {
       s.fullName?.toLowerCase().includes(q) ||
       s.studentId?.toLowerCase().includes(q) ||
       s.email?.toLowerCase().includes(q);
-    return matchesSearch;
+    const dept = (s.department || s.departmentName || '').toLowerCase();
+    const sel = selectedDept.toLowerCase();
+    const matchesDept =
+      !selectedDept ||
+      dept.includes(sel) ||
+      (sel === 'cse' && dept.includes('computer science')) ||
+      (sel === 'ise' && dept.includes('information science')) ||
+      (sel === 'ece' && dept.includes('electronics')) ||
+      (sel === 'aiml' && (dept.includes('ai') || dept.includes('machine learning')));
+    return matchesSearch && matchesDept;
   });
 
   return (
