@@ -179,23 +179,31 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
         {/* Footer: Pinned Admin Profile + Switch to Student Portal */}
         <div className="p-4 border-t border-slate-200 bg-slate-50/50 space-y-2">
-          <Link
-            href="/admin/profile"
-            onClick={() => setMobileOpen(false)}
-            className={`flex items-center gap-2.5 p-2 rounded-xl border transition-all ${
-              pathname === '/admin/profile'
-                ? 'bg-blue-50 border-blue-200'
-                : 'bg-white border-slate-200 hover:bg-slate-100'
-            }`}
-          >
-            <div className="w-8 h-8 rounded-lg bg-blue-600 text-white font-black text-xs flex items-center justify-center shrink-0">
-              AD
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-extrabold text-slate-900 truncate">Admin Profile</div>
-              <div className="text-[10px] font-semibold text-slate-500 truncate">Faculty / TPO</div>
-            </div>
-          </Link>
+          <div className="flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-white border border-slate-200 shadow-sm">
+            <Link
+              href="/admin/profile"
+              onClick={() => setMobileOpen(false)}
+              className="flex items-center gap-2.5 min-w-0 flex-1"
+            >
+              <div className="relative w-9 h-9 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 text-white font-black text-sm flex items-center justify-center shrink-0">
+                A
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-white absolute -bottom-0.5 -right-0.5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-extrabold text-slate-900 truncate">Admin Profile</div>
+                <div className="text-[11px] font-bold text-blue-600 truncate">Faculty / TPO</div>
+              </div>
+            </Link>
+            <button
+              type="button"
+              onClick={() => clientLogout()}
+              title="Log out"
+              aria-label="Log out"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors shrink-0"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
+          </div>
           <Link
             href="/dashboard"
             className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-bold transition-all shadow-sm"
