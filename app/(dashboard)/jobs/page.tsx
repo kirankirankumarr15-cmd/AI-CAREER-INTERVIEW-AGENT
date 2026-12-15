@@ -13,6 +13,8 @@ import {
   ShieldCheck,
   Loader2,
   MapPin,
+  Bookmark,
+  ArrowRight,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -52,6 +54,8 @@ export default function JobsPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('Software Developer');
+  const [companyTab, setCompanyTab] = useState<'all' | 'saved'>('all');
+  const [savedCompanies, setSavedCompanies] = useState<string[]>([]);
 
   const studentPayload = {
     fullName: profile.fullName || 'Student',
@@ -265,6 +269,115 @@ export default function JobsPage() {
           </p>
         </div>
       ) : (
+        <div className="space-y-6">
+          {/* All companies / Saved tabs + 3-column company card grid */}
+          {(() => {
+            const companyMap = jobs.reduce((map, job) => {
+              const key = job.company || 'Company';
+              if (!map.has(key)) {
+                map.set(key, {
+                  company: key,
+                  firstJobId: job.id,
+                  count: 0,
+                  location: job.location,
+                  source: job.source,
+                });
+              }
+              map.get(key)!.count += 1;
+              return map;
+            }, new Map<string, { company: string; firstJobId: string; count: number; location: string; source: string }>());
+            const allCompanies = Array.from(companyMap.values());
+            const visibleCompanies =
+              companyTab === 'saved'
+                ? allCompanies.filter((c) => savedCompanies.includes(c.company))
+                : allCompanies;
+
+            return (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between border-b border-slate-200">
+                  <div className="flex items-center gap-6">
+                    <button
+                      type="button"
+                      onClick={() => setCompanyTab('all')}
+                      className={`pb-2.5 text-sm font-bold border-b-2 transition-colors ${
+                        companyTab === 'all'
+                          ? 'border-blue-600 text-blue-600'
+                          : 'border-transparent text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      All companies
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCompanyTab('saved')}
+                      className={`pb-2.5 text-sm font-bold border-b-2 transition-colors ${
+                        companyTab === 'saved'
+                          ? 'border-blue-600 text-blue-600'
+                          : 'border-transparent text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      Saved ({savedCompanies.length})
+                    </button>
+                  </div>
+                  <span className="text-xs font-medium text-slate-400 pb-2">
+                    {visibleCompanies.length} {visibleCompanies.length === 1 ? 'company' : 'companies'}
+                  </span>
+                </div>
+
+                {visibleCompanies.length === 0 ? (
+                  <div className="bg-white border border-slate-200 rounded-2xl p-6 text-center text-xs text-slate-500">
+                    No saved companies yet. Click the bookmark icon on any company card to save it.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {visibleCompanies.slice(0, 9).map((c) => {
+                      const isSaved = savedCompanies.includes(c.company);
+                      return (
+                        <div
+                          key={c.company}
+                          onClick={() => setActiveJobId(c.firstJobId)}
+                          className="bg-white border border-slate-200 rounded-2xl hover:shadow-md transition-shadow cursor-pointer overflow-hidden flex flex-col"
+                        >
+                          <div className="relative h-24 flex items-center justify-center p-4">
+                            <button
+                              type="button"
+                              aria-label={isSaved ? 'Remove bookmark' : 'Save company'}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSavedCompanies((prev) =>
+                                  prev.includes(c.company)
+                                    ? prev.filter((name) => name !== c.company)
+                                    : [...prev, c.company]
+                                );
+                              }}
+                              className={`absolute top-3 right-3 p-1.5 rounded-lg transition-colors ${
+                                isSaved ? 'text-blue-600 bg-blue-50' : 'text-slate-400 hover:text-slate-600'
+                              }`}
+                            >
+                              <Bookmark className="h-4 w-4" fill={isSaved ? 'currentColor' : 'none'} />
+                            </button>
+                            <div className="w-12 h-12 rounded-xl bg-blue-600 text-white font-black text-base flex items-center justify-center shadow-sm">
+                              {c.company.slice(0, 2).toUpperCase()}
+                            </div>
+                          </div>
+                          <div className="border-t border-slate-100 px-4 py-3 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-sm font-bold text-slate-900 truncate">{c.company}</div>
+                              <div className="text-xs text-slate-400 truncate mt-0.5">
+                                {c.count} {c.count === 1 ? 'role' : 'roles'} · {c.location} · {c.source}
+                              </div>
+                            </div>
+                            <ArrowRight className="h-4 w-4 text-blue-600 shrink-0" />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
         <div className="grid lg:grid-cols-12 gap-6">
           <div className="lg:col-span-5 space-y-2.5 max-h-[680px] overflow-auto pr-1">
             {jobs.map((job) => (
@@ -381,6 +494,7 @@ export default function JobsPage() {
               </div>
             </div>
           )}
+        </div>
         </div>
       )}
     </div>
