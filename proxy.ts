@@ -19,7 +19,7 @@ const PROTECTED_PATHS = [
   '/settings',
 ];
 
-export async function middleware(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   // Fast-path: public auth routes never need session refresh
