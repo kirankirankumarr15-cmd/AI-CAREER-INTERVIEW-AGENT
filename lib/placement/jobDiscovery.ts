@@ -3,13 +3,21 @@ import 'server-only';
 export interface JobSourceStatus {
   id: string;
   name: string;
-  sourceType: 'greenhouse' | 'lever' | 'remotive' | 'arbeitnow' | 'portal_restricted';
+  sourceType: 'rapidapi_jsearch' | 'greenhouse' | 'lever' | 'remotive' | 'arbeitnow' | 'portal_restricted';
   apiAvailable: boolean;
   automationPermitted: boolean;
   notes: string;
 }
 
 export const JOB_SOURCES_REGISTRY: JobSourceStatus[] = [
+  {
+    id: 'src-rapidapi-jsearch',
+    name: 'RapidAPI JSearch (Live Job Aggregator)',
+    sourceType: 'rapidapi_jsearch',
+    apiAvailable: Boolean(process.env.RAPIDAPI_KEY),
+    automationPermitted: false,
+    notes: 'Authorized RapidAPI job search feed covering India & global fresher/SDE roles; links to official apply URLs.',
+  },
   {
     id: 'src-greenhouse',
     name: 'Greenhouse Public Job Boards API',
@@ -145,6 +153,71 @@ export async function discoverRealJobs(options?: {
 
   const collected: DiscoveredJob[] = [];
   const sourcesChecked: Array<{ source: string; fetched: number; status: 'ok' | 'unavailable' }> = [];
+
+  // 0. RapidAPI JSearch (Authorized Live Job Search API for India & Global roles)
+  const rapidApiKey = process.env.RAPIDAPI_KEY;
+  if (rapidApiKey) {
+    const locHint = locations.length > 0 ? locations[0] : 'India';
+    const jsearchQuery = `${options?.query || 'fresher software developer'} in ${locHint}`.trim();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 9000);
+    try {
+      const jsRes = await fetch(
+        `https://jsearch.p.rapidapi.com/search?query=${encodeURIComponent(jsearchQuery)}&page=1&num_pages=2`,
+        {
+          headers: {
+            'x-rapidapi-key': rapidApiKey,
+            'x-rapidapi-host': 'jsearch.p.rapidapi.com',
+          },
+          signal: ctrl.signal,
+        }
+      );
+      clearTimeout(timer);
+      if (jsRes.ok) {
+        const jsData = await jsRes.json();
+        const items = Array.isArray(jsData?.data) ? jsData.data : [];
+        for (const j of items) {
+          const desc = stripHtml(j.job_description || '');
+          const loc = [j.job_city, j.job_state, j.job_country].filter(Boolean).join(', ') || (j.job_is_remote ? 'Remote' : 'Unspecified');
+          const salary =
+            j.job_min_salary && j.job_max_salary
+              ? `${j.job_salary_currency || ''} ${j.job_min_salary} - ${j.job_max_salary} / ${j.job_salary_period || 'year'}`.trim()
+              : undefined;
+          collected.push({
+            id: `jsearch_${j.job_id || Math.random().toString(36).slice(2, 9)}`,
+            title: String(j.job_title || 'Software Developer'),
+            company: String(j.employer_name || 'Company'),
+            description: desc.slice(0, 2500),
+            requiredSkills: Array.isArray(j.job_required_skills) && j.job_required_skills.length > 0
+              ? j.job_required_skills.slice(0, 10)
+              : extractSkillsFromText(`${j.job_title} ${desc}`),
+            preferredSkills: [],
+            experienceRequirement: j.job_required_experience?.required_experience_in_months
+              ? `${Math.round(j.job_required_experience.required_experience_in_months / 12)} yrs`
+              : 'See description',
+            educationRequirement: 'See description',
+            cgpaMin: null,
+            backlogsAllowed: null,
+            salary,
+            location: loc,
+            workMode: j.job_is_remote ? 'remote' : inferWorkMode(loc, desc),
+            applicationDeadline: j.job_offer_expiration_datetime_utc || null,
+            postedAt: j.job_posted_at_datetime_utc || new Date().toISOString(),
+            applyUrl: String(j.job_apply_link || ''),
+            source: `RapidAPI JSearch (${j.job_publisher || 'Feed'})`,
+            applicationMethod: 'manual_external',
+            status: 'active',
+          });
+        }
+        sourcesChecked.push({ source: 'RapidAPI JSearch', fetched: items.length, status: 'ok' });
+      } else {
+        sourcesChecked.push({ source: 'RapidAPI JSearch', fetched: 0, status: 'unavailable' });
+      }
+    } catch {
+      clearTimeout(timer);
+      sourcesChecked.push({ source: 'RapidAPI JSearch', fetched: 0, status: 'unavailable' });
+    }
+  }
 
   // 1. Remotive Public Software Dev Feed
   const remotive = await fetchJsonWithTimeout('https://remotive.com/api/remote-jobs?category=software-dev&limit=35');
