@@ -31,6 +31,7 @@ const ALL_STATUSES = [
 
 export default function ApplicationsPage() {
   const [applications, setApplications] = useState<any[]>([]);
+  const [liveJobs, setLiveJobs] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [rules, setRules] = useState<any>({
     autonomyMode: 'approval',
@@ -51,12 +52,19 @@ export default function ApplicationsPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/applications', { cache: 'no-store' });
-      if (res.ok) {
-        const data = await res.json();
+      const [appRes, jobsRes] = await Promise.all([
+        fetch('/api/applications', { cache: 'no-store' }),
+        fetch('/api/jobs/discover', { cache: 'no-store' }),
+      ]);
+      if (appRes.ok) {
+        const data = await appRes.json();
         setApplications(data.applications || []);
         setAuditLogs(data.auditLogs || []);
         if (data.automationRules) setRules(data.automationRules);
+      }
+      if (jobsRes.ok) {
+        const jData = await jobsRes.json();
+        setLiveJobs((jData.jobs || []).slice(0, 12));
       }
     } finally {
       setLoading(false);
@@ -262,6 +270,58 @@ export default function ApplicationsPage() {
           </div>
         )}
       </div>
+
+      {/* Live Job Applications Ready to Apply */}
+      {liveJobs.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-3">
+          <h2 className="text-sm font-bold text-slate-900">Live Job Opportunities ({liveJobs.length})</h2>
+          <div className="grid md:grid-cols-2 gap-3">
+            {liveJobs.map((job) => (
+              <div key={job.id} className="border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-3">
+                <div>
+                  <div className="text-xs font-bold text-blue-600">{job.company}</div>
+                  <div className="text-sm font-extrabold text-slate-900">{job.title}</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">{job.location} • {job.source}</div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    onClick={async () => {
+                      await fetch('/api/applications', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          action: 'prepare',
+                          jobId: job.id,
+                          company: job.company,
+                          jobTitle: job.title,
+                          applyUrl: job.applyUrl,
+                          status: 'Awaiting Approval',
+                          autonomyMode: rules.autonomyMode,
+                        }),
+                      });
+                      setNotice(`Prepared application for ${job.company} — ${job.title}.`);
+                      await load();
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
+                  >
+                    Prepare
+                  </button>
+                  {job.applyUrl && (
+                    <a
+                      href={job.applyUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                    >
+                      Apply Now <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Audit Trail */}
       {auditLogs.length > 0 && (
