@@ -219,6 +219,63 @@ export async function discoverRealJobs(options?: {
     }
   }
 
+  // 0b. Serper Google Search API (Discovers public Greenhouse/Lever/Career job postings)
+  const serperKey = process.env.SERPER_API_KEY;
+  if (serperKey) {
+    const locHint = locations.length > 0 ? locations.join(' OR ') : 'Bangalore Hyderabad Pune Remote';
+    const q = `${options?.query || 'fresher software developer'} (${locHint}) (site:boards.greenhouse.io OR site:jobs.lever.co OR site:jobs.ashbyhq.com)`;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 7000);
+    try {
+      const sRes = await fetch('https://google.serper.dev/search', {
+        method: 'POST',
+        headers: { 'X-API-KEY': serperKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ q, num: 15 }),
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      if (sRes.ok) {
+        const sData = await sRes.json();
+        const organic = Array.isArray(sData?.organic) ? sData.organic : [];
+        for (const o of organic) {
+          const url = String(o.link || '');
+          if (!url) continue;
+          const titleRaw = String(o.title || 'Software Developer');
+          const parts = titleRaw.split(/\s+[-|@]\s+/);
+          const title = parts[0] || titleRaw;
+          const company = parts[1] || new URL(url).hostname.replace(/^boards\.|^jobs\./, '').split('.')[0] || 'Company';
+          const snippet = String(o.snippet || titleRaw);
+          collected.push({
+            id: `serper_${Buffer.from(url).toString('base64').replace(/[^a-zA-Z0-9]/g, '').slice(0, 14)}`,
+            title,
+            company,
+            description: snippet,
+            requiredSkills: extractSkillsFromText(`${title} ${snippet}`),
+            preferredSkills: [],
+            experienceRequirement: /fresher|intern|new grad|entry|0-1|0-2/i.test(`${title} ${snippet}`) ? 'Fresher / Entry' : 'See posting',
+            educationRequirement: 'See posting',
+            cgpaMin: null,
+            backlogsAllowed: null,
+            location: locHint,
+            workMode: inferWorkMode(locHint, snippet),
+            applicationDeadline: null,
+            postedAt: new Date().toISOString(),
+            applyUrl: url,
+            source: 'Serper Public Job Search',
+            applicationMethod: 'manual_external',
+            status: 'active',
+          });
+        }
+        sourcesChecked.push({ source: 'Serper Public Job Search', fetched: organic.length, status: 'ok' });
+      } else {
+        sourcesChecked.push({ source: 'Serper Public Job Search', fetched: 0, status: 'unavailable' });
+      }
+    } catch {
+      clearTimeout(timer);
+      sourcesChecked.push({ source: 'Serper Public Job Search', fetched: 0, status: 'unavailable' });
+    }
+  }
+
   // 1. Remotive Public Software Dev Feed
   const remotive = await fetchJsonWithTimeout('https://remotive.com/api/remote-jobs?category=software-dev&limit=35');
   if (remotive && Array.isArray(remotive.jobs)) {

@@ -299,6 +299,50 @@ export async function runAutomatedDiscovery(options?: {
     await new Promise((r) => setTimeout(r, 250));
   }
 
+  // Optional Serper search expansion for fresh public educational resources
+  const serperKey = process.env.SERPER_API_KEY;
+  if (serperKey && results.length < limit + 4) {
+    try {
+      const searchQ = options?.group
+        ? `${options.group} interview preparation documentation`
+        : 'software engineering interview preparation dbms os dsa documentation';
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 7000);
+      const sRes = await fetch('https://google.serper.dev/search', {
+        method: 'POST',
+        headers: { 'X-API-KEY': serperKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ q: searchQ, num: 4 }),
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      if (sRes.ok) {
+        const sData = await sRes.json();
+        const organic = Array.isArray(sData?.organic) ? sData.organic : [];
+        for (const o of organic.slice(0, 3)) {
+          if (!o.link) continue;
+          const item = await fetchPermittedResource(
+            {
+              id: `serper-${Buffer.from(String(o.link)).toString('base64').slice(0, 12)}`,
+              name: String(o.title || 'Discovered Resource'),
+              domain: new URL(String(o.link)).hostname,
+              url: String(o.link),
+              group: 'Interview Preparation',
+              category: 'General',
+              crawlStrategy: 'html',
+              license: 'Public Web Resource (Verify Terms)',
+              permissionStatus: 'permitted',
+              notes: String(o.snippet || ''),
+            },
+            String(o.link)
+          );
+          results.push(item);
+        }
+      }
+    } catch {
+      // non-blocking
+    }
+  }
+
   return {
     capabilities: getDiscoveryCapabilities(),
     results,
