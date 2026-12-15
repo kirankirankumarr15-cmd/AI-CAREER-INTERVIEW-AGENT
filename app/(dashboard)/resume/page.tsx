@@ -81,6 +81,48 @@ export default function ResumePage() {
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [newVersionName, setNewVersionName] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
+
+  const handleResumeUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('docType', 'Resume');
+      const res = await fetch('/api/profile/analyze-document', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Resume upload failed');
+      const fields = data.extractedFields || {};
+      const store = useProfileStore.getState();
+      if (Array.isArray(fields.technicalSkills)) {
+        for (const s of fields.technicalSkills.slice(0, 12)) {
+          if (typeof s === 'string' && s.trim()) {
+            await store.addSkill({ name: s.trim(), category: 'Technical', proficiency: 'Intermediate', verificationStatus: 'Unverified' });
+          }
+        }
+      }
+      if (Array.isArray(fields.projects)) {
+        for (const p of fields.projects.slice(0, 3)) {
+          if (p?.title) {
+            await store.addProject({
+              title: p.title,
+              description: p.summary || '',
+              techStack: Array.isArray(p.techStack) ? p.techStack : [],
+              verificationStatus: 'Unverified',
+            });
+          }
+        }
+      }
+      alert(`Resume "${file.name}" analyzed! Extracted skills & projects added to your profile.`);
+    } catch (err: any) {
+      alert(err?.message || 'Failed to upload resume.');
+    } finally {
+      setIsUploading(false);
+      e.target.value = '';
+    }
+  };
 
   // Tailor to Job state
   const [tailorModalOpen, setTailorModalOpen] = useState(false);
@@ -328,6 +370,18 @@ export default function ResumePage() {
               </option>
             ))}
           </select>
+
+          {/* Upload Resume Button */}
+          <label className="px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer">
+            <span>{isUploading ? 'Analyzing...' : 'Upload Resume'}</span>
+            <input
+              type="file"
+              accept=".pdf,.doc,.docx,.txt,.md,.jpg,.jpeg,.png"
+              onChange={handleResumeUpload}
+              disabled={isUploading}
+              className="hidden"
+            />
+          </label>
 
           {/* Tailor to Job Button */}
           <button
