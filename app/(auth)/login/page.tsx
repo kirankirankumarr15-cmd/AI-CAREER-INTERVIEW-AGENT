@@ -317,10 +317,17 @@ export default function LoginPage() {
           </form>
 
           {/* Footer Signup Link */}
-          {activeTab === 'STUDENT' && (
+          {activeTab === 'STUDENT' ? (
             <p className="text-center text-xs text-slate-500">
               New placement candidate?{' '}
               <Link href="/signup" className="font-bold text-blue-600 hover:underline">
+                Create Account
+              </Link>
+            </p>
+          ) : (
+            <p className="text-center text-xs text-slate-500">
+              New faculty or TPO?{' '}
+              <Link href="/signup?role=faculty" className="font-bold text-indigo-600 hover:underline">
                 Create Account
               </Link>
             </p>
