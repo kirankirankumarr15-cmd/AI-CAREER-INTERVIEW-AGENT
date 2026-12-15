@@ -81,11 +81,14 @@ export default function JobsPage() {
           if (Array.isArray(data.jobs) && data.jobs.length > 0) {
             setJobs(data.jobs);
             setActiveJobId(data.jobs[0].id);
+            return;
           }
         }
+        await discoverJobs();
       } catch {}
     }
     loadCached();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function discoverJobs() {
