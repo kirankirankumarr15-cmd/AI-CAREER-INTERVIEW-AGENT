@@ -14,7 +14,17 @@ export default function StudentSignUpPage() {
   const supabase = createClient();
 
   const [loading, setLoading] = useState(false);
+  const [role, setRole] = useState<'student' | 'faculty'>('student');
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('role') === 'faculty') {
+        setRole('faculty');
+      }
+    }
+  }, []);
   const [successMsg, setSuccessMsg] = useState('');
   
   const [fullName, setFullName] = useState('');
@@ -168,7 +178,7 @@ export default function StudentSignUpPage() {
       if (reg.user?.id) {
         document.cookie = `careerpilot_user_id=${encodeURIComponent(reg.user.id)}; path=/; max-age=604800; SameSite=Lax`;
         document.cookie = `careerpilot_user_email=${encodeURIComponent(email.trim())}; path=/; max-age=604800; SameSite=Lax`;
-        document.cookie = `careerpilot_user_role=student; path=/; max-age=604800; SameSite=Lax`;
+        document.cookie = `careerpilot_user_role=${role}; path=/; max-age=604800; SameSite=Lax`;
         document.cookie = `careerpilot_user_name=${encodeURIComponent(fullName.trim())}; path=/; max-age=604800; SameSite=Lax`;
       }
       document.cookie = 'careerpilot_staff_demo=; path=/; max-age=0; SameSite=Lax';
@@ -189,8 +199,8 @@ export default function StudentSignUpPage() {
         fullName: fullName.trim(),
       });
 
-      // 6. Redirect to dashboard
-      router.push('/dashboard');
+      // 6. Redirect to dashboard or admin
+      router.push(role === 'faculty' ? '/admin' : '/dashboard');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Verification failed. Please check the code.';
       setErrorMsg(msg);
@@ -207,8 +217,12 @@ export default function StudentSignUpPage() {
           <div className="h-12 w-12 rounded-[14px] bg-blue-50 flex items-center justify-center mb-4 shadow-sm border border-blue-100">
             <GraduationCap className="h-6 w-6 text-blue-600" />
           </div>
-          <h1 className="text-xl font-extrabold text-slate-900 tracking-tight">Student Sign Up</h1>
-          <p className="text-[13px] font-medium text-slate-500 mt-1">Create your academic account</p>
+          <h1 className="text-xl font-extrabold text-slate-900 tracking-tight">
+            {role === 'faculty' ? 'Faculty / TPO Sign Up' : 'Student Sign Up'}
+          </h1>
+          <p className="text-[13px] font-medium text-slate-500 mt-1">
+            {role === 'faculty' ? 'Create your placement cell & faculty account' : 'Create your academic account'}
+          </p>
         </div>
 
         {!isOtpSent ? (
