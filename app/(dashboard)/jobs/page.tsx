@@ -17,6 +17,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import Link from 'next/link';
+import { TopCompaniesCarousel } from '@/components/jobs/TopCompaniesCarousel';
 
 interface JobItem {
   id: string;
@@ -54,6 +55,8 @@ export default function JobsPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('Software Developer');
+  const [selectedCompany, setSelectedCompany] = useState<string | null>(null);
+  const [loadingCompany, setLoadingCompany] = useState<string | null>(null);
   const [companyTab, setCompanyTab] = useState<'all' | 'saved'>('all');
   const [savedCompanies, setSavedCompanies] = useState<string[]>([]);
 
@@ -116,6 +119,43 @@ export default function JobsPage() {
       setError(e.message || 'Failed to discover jobs');
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleSelectCompany(companyName: string) {
+    setSelectedCompany(companyName);
+    setLoadingCompany(companyName);
+    setLoading(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const targetRole = studentPayload.targetRoles[0] || searchQuery || 'Software Developer';
+      const res = await fetch('/api/jobs/discover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: `${companyName} ${targetRole}`,
+          locations: studentPayload.preferredLocations,
+          maxResults: 40,
+          student: studentPayload,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Discovery failed');
+      const allJobs: JobItem[] = data.jobs || [];
+      const companyMatches = allJobs.filter((j) =>
+        (j.company || '').toLowerCase().includes(companyName.toLowerCase())
+      );
+      setJobs(companyMatches);
+      setActiveJobId(companyMatches[0]?.id ?? null);
+      if (companyMatches.length > 0) {
+        setNotice(`Found ${companyMatches.length} live opening(s) for ${companyName}.`);
+      }
+    } catch (e: any) {
+      setError(e.message || `Failed to fetch openings for ${companyName}`);
+    } finally {
+      setLoading(false);
+      setLoadingCompany(null);
     }
   }
 
@@ -252,6 +292,13 @@ export default function JobsPage() {
         </div>
       </div>
 
+      {/* Top Companies Hiring Carousel (always visible) */}
+      <TopCompaniesCarousel
+        selectedCompany={selectedCompany}
+        loadingCompany={loadingCompany}
+        onSelectCompany={handleSelectCompany}
+      />
+
       {error && (
         <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700 flex items-center gap-2">
           <AlertTriangle className="h-4 w-4 shrink-0" /> {error}
@@ -263,12 +310,27 @@ export default function JobsPage() {
         </div>
       )}
 
-      {jobs.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-3">
+      {loading ? (
+        <div className="grid lg:grid-cols-12 gap-6 animate-pulse">
+          <div className="lg:col-span-5 space-y-2.5">
+            {[1, 2, 3, 4].map((n) => (
+              <div key={n} className="h-24 rounded-2xl bg-slate-200/70 dark:bg-slate-800/70" />
+            ))}
+          </div>
+          <div className="lg:col-span-7 h-72 rounded-2xl bg-slate-200/70 dark:bg-slate-800/70" />
+        </div>
+      ) : jobs.length === 0 ? (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center space-y-3">
           <Briefcase className="h-8 w-8 text-slate-400 mx-auto" />
-          <p className="text-sm font-bold text-slate-800">No live jobs loaded yet</p>
-          <p className="text-xs text-slate-500 max-w-md mx-auto">
-            Click &quot;Discover Live Jobs&quot; or &quot;Run AI Placement Agent&quot; above to fetch real opportunities from Greenhouse, Lever, Remotive, and Arbeitnow and match them against your verified profile.
+          <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
+            {selectedCompany
+              ? `No openings found for ${selectedCompany} right now`
+              : 'No live jobs loaded yet'}
+          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+            {selectedCompany
+              ? 'Try another company from the carousel above, or click "Discover Live Jobs" to browse all openings.'
+              : 'Click "Discover Live Jobs" or "Run AI Placement Agent" above to fetch real opportunities from Greenhouse, Lever, Remotive, and Arbeitnow and match them against your verified profile.'}
           </p>
         </div>
       ) : (
