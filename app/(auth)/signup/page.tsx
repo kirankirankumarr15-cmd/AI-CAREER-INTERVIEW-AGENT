@@ -26,7 +26,7 @@ export default function StudentSignUpPage() {
     }
   }, []);
   const [successMsg, setSuccessMsg] = useState('');
-  
+
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -199,8 +199,8 @@ export default function StudentSignUpPage() {
         fullName: fullName.trim(),
       });
 
-      // 6. Redirect to dashboard or admin
-      router.push(role === 'faculty' ? '/admin' : '/dashboard');
+      // 6. Redirect to dashboard or admin dashboard
+      router.push(role === 'faculty' ? '/admin/dashboard' : '/dashboard');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Verification failed. Please check the code.';
       setErrorMsg(msg);
@@ -319,7 +319,7 @@ export default function StudentSignUpPage() {
                 {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : 'Create Account'}
               </button>
             </div>
-            
+
             <div className="text-center mt-4">
               <Link href="/login" className="text-[12px] font-bold text-slate-500 hover:text-blue-600 transition-colors">
                 Already have an account? Log In
@@ -336,7 +336,7 @@ export default function StudentSignUpPage() {
                 Please check your Gmail inbox (and Spam folder).
               </p>
             </div>
-            
+
             {successMsg && (
               <div className="bg-blue-50 text-blue-700 text-[12px] font-semibold p-2.5 rounded-xl border border-blue-200 text-center flex items-center justify-center gap-1.5">
                 <CheckCircle2 className="h-4 w-4 text-blue-600 shrink-0" />
@@ -380,8 +380,8 @@ export default function StudentSignUpPage() {
             </div>
 
             <div className="flex items-center justify-between pt-2 px-1 text-[12px]">
-              <button 
-                type="button" 
+              <button
+                type="button"
                 onClick={() => { setIsOtpSent(false); setOtp(''); setErrorMsg(''); setSuccessMsg(''); }}
                 className="font-bold text-slate-500 hover:text-blue-600 transition-colors"
               >
@@ -392,11 +392,10 @@ export default function StudentSignUpPage() {
                 type="button"
                 onClick={handleResendOtp}
                 disabled={resendCooldown > 0 || loading}
-                className={`font-bold transition-colors flex items-center gap-1 ${
-                  resendCooldown > 0
+                className={`font-bold transition-colors flex items-center gap-1 ${resendCooldown > 0
                     ? 'text-slate-400 cursor-not-allowed'
                     : 'text-blue-600 hover:text-blue-700 cursor-pointer'
-                }`}
+                  }`}
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
                 {resendCooldown > 0 ? `Resend code (${resendCooldown}s)` : 'Resend Code'}
