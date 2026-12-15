@@ -157,17 +157,25 @@ CREATE POLICY "Users can manage their interview questions" ON interview_question
 DROP POLICY IF EXISTS "Users can manage their learning roadmaps" ON learning_roadmaps;
 CREATE POLICY "Users can manage their learning roadmaps" ON learning_roadmaps FOR ALL USING (auth.uid() = user_id);
 
--- Harden RLS on existing roadmap tables (replacing leaky qual: true)
-DROP POLICY IF EXISTS "Users can manage their own roadmaps" ON roadmaps;
-CREATE POLICY "Users can manage their own roadmaps" ON roadmaps FOR ALL USING (auth.uid() = user_id);
+-- Harden roadmap tables when they exist; newer schemas create them in later migrations.
+DO $$
+BEGIN
+  IF to_regclass('public.roadmaps') IS NOT NULL THEN
+    EXECUTE 'DROP POLICY IF EXISTS "Users can manage their own roadmaps" ON public.roadmaps';
+    EXECUTE 'CREATE POLICY "Users can manage their own roadmaps" ON public.roadmaps FOR ALL USING (auth.uid() = user_id)';
+  END IF;
 
-DROP POLICY IF EXISTS "Users can manage their roadmap phases" ON roadmap_phases;
-CREATE POLICY "Users can manage their roadmap phases" ON roadmap_phases FOR ALL USING (
-  EXISTS (SELECT 1 FROM roadmaps WHERE roadmaps.id = roadmap_phases.roadmap_id AND roadmaps.user_id = auth.uid())
-);
+  IF to_regclass('public.roadmaps') IS NOT NULL
+     AND to_regclass('public.roadmap_phases') IS NOT NULL THEN
+    EXECUTE 'DROP POLICY IF EXISTS "Users can manage their roadmap phases" ON public.roadmap_phases';
+    EXECUTE 'CREATE POLICY "Users can manage their roadmap phases" ON public.roadmap_phases FOR ALL USING (EXISTS (SELECT 1 FROM public.roadmaps WHERE public.roadmaps.id = public.roadmap_phases.roadmap_id AND public.roadmaps.user_id = auth.uid()))';
+  END IF;
 
-DROP POLICY IF EXISTS "Users can manage their roadmap tasks" ON roadmap_tasks;
-CREATE POLICY "Users can manage their roadmap tasks" ON roadmap_tasks FOR ALL USING (auth.uid() = user_id);
+  IF to_regclass('public.roadmap_tasks') IS NOT NULL THEN
+    EXECUTE 'DROP POLICY IF EXISTS "Users can manage their roadmap tasks" ON public.roadmap_tasks';
+    EXECUTE 'CREATE POLICY "Users can manage their roadmap tasks" ON public.roadmap_tasks FOR ALL USING (auth.uid() = user_id)';
+  END IF;
+END $$;
 
 -- Harden Storage Bucket: Private bucket and owner-only signed access
 UPDATE storage.buckets SET public = false WHERE id = 'resumes';

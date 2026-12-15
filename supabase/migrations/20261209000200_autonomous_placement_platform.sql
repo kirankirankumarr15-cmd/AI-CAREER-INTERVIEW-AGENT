@@ -1,4 +1,4 @@
--- Autonomous AI Placement & Job Application Platform (Modules 1-14)
+-- Migration 20261209000200: Autonomous AI Placement & Job Application Platform
 -- Safely creates tables for job discovery, matching, application tracking, approvals, audit logs, automation rules, and improvement plans.
 
 CREATE TABLE IF NOT EXISTS public.student_documents (

@@ -170,9 +170,6 @@ export const localKnowledgeStore = {
   }) {
     const db = getSqliteDb();
     const now = new Date().toISOString();
-    db.prepare('DELETE FROM knowledge_embeddings WHERE document_id = ?').run(params.documentId);
-    db.prepare('DELETE FROM knowledge_chunks WHERE document_id = ?').run(params.documentId);
-
     const insChunk = db.prepare(`
       INSERT INTO knowledge_chunks (
         id, document_id, chunk_index, content, token_estimate, embedding,
@@ -187,48 +184,58 @@ export const localKnowledgeStore = {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    for (const c of params.chunks) {
-      const chunkId = crypto.randomUUID();
-      const serializedEmb = c.embedding ? JSON.stringify(c.embedding) : null;
-      insChunk.run(
-        chunkId,
-        params.documentId,
-        c.chunkIndex,
-        c.content,
-        Math.ceil(c.content.length / 4),
-        serializedEmb,
-        c.embeddingModel,
-        c.embeddingVersion,
-        c.category || 'General',
-        c.topic || null,
-        c.jobRole || null,
-        c.company || null,
-        c.sourceUrl || null,
-        c.sourceType || 'upload',
-        c.documentTitle,
-        JSON.stringify(c.metadata || {}),
-        now,
-        now
-      );
-      if (c.embedding) {
-        insEmb.run(
-          crypto.randomUUID(),
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare('DELETE FROM knowledge_embeddings WHERE document_id = ?').run(params.documentId);
+      db.prepare('DELETE FROM knowledge_chunks WHERE document_id = ?').run(params.documentId);
+
+      for (const c of params.chunks) {
+        const chunkId = crypto.randomUUID();
+        const serializedEmb = c.embedding ? JSON.stringify(c.embedding) : null;
+        insChunk.run(
           chunkId,
           params.documentId,
+          c.chunkIndex,
+          c.content,
+          Math.ceil(c.content.length / 4),
+          serializedEmb,
           c.embeddingModel,
           c.embeddingVersion,
-          c.embedding.length,
-          serializedEmb,
+          c.category || 'General',
+          c.topic || null,
+          c.jobRole || null,
+          c.company || null,
+          c.sourceUrl || null,
+          c.sourceType || 'upload',
+          c.documentTitle,
+          JSON.stringify(c.metadata || {}),
+          now,
           now
         );
+        if (c.embedding) {
+          insEmb.run(
+            crypto.randomUUID(),
+            chunkId,
+            params.documentId,
+            c.embeddingModel,
+            c.embeddingVersion,
+            c.embedding.length,
+            serializedEmb,
+            now
+          );
+        }
       }
-    }
 
-    db.prepare(`
-      UPDATE knowledge_documents
-      SET status = 'indexed', chunk_count = ?, error_message = NULL, updated_at = ?
-      WHERE id = ?
-    `).run(params.chunks.length, now, params.documentId);
+      db.prepare(`
+        UPDATE knowledge_documents
+        SET status = 'indexed', chunk_count = ?, error_message = NULL, updated_at = ?
+        WHERE id = ?
+      `).run(params.chunks.length, now, params.documentId);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
   },
 
   markDocumentFailed(documentId: string, errorMessage: string) {
@@ -316,7 +323,12 @@ export const localKnowledgeStore = {
   }) {
     const db = getSqliteDb();
     const f = params.filters || {};
-    let sql = 'SELECT * FROM knowledge_chunks WHERE 1=1';
+    let sql = `SELECT * FROM knowledge_chunks
+      WHERE EXISTS (
+        SELECT 1
+        FROM knowledge_documents d
+        WHERE d.id = knowledge_chunks.document_id AND d.status = 'indexed'
+      )`;
     const args: any[] = [];
     if (f.category) { sql += ' AND LOWER(category) = LOWER(?)'; args.push(f.category); }
     if (f.topic) { sql += ' AND LOWER(topic) = LOWER(?)'; args.push(f.topic); }

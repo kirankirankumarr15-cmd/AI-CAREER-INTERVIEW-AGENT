@@ -1,4 +1,4 @@
-﻿-- Phase 5 hardening: verification workflow, hybrid search, job tracking, audit
+-- Migration 20261126000300: Phase 5 hardening, hybrid search, job tracking, audit
 CREATE EXTENSION IF NOT EXISTS vector;
 
 ALTER TABLE public.knowledge_documents

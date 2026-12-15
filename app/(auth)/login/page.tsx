@@ -23,8 +23,9 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  const setSessionCookies = (userId?: string, userEmail?: string, userRole?: string) => {
+  const setSessionCookies = (userId?: string, userEmail?: string, userRole?: string, fullName?: string) => {
     document.cookie = 'careerpilot_session=active; path=/; max-age=604800; SameSite=Lax';
+    document.cookie = 'careerpilot_staff_demo=; path=/; max-age=0; SameSite=Lax';
     if (userId) {
       document.cookie = `careerpilot_user_id=${encodeURIComponent(userId)}; path=/; max-age=604800; SameSite=Lax`;
     }
@@ -33,6 +34,18 @@ export default function LoginPage() {
     }
     if (userRole) {
       document.cookie = `careerpilot_user_role=${encodeURIComponent(userRole)}; path=/; max-age=604800; SameSite=Lax`;
+    }
+    if (fullName) {
+      document.cookie = `careerpilot_user_name=${encodeURIComponent(fullName)}; path=/; max-age=604800; SameSite=Lax`;
+    }
+  };
+
+  const recordLogin = async () => {
+    try {
+      const response = await fetch('/api/auth/track-login', { method: 'POST' });
+      if (!response.ok) console.warn('[Login] Could not sync login activity to the dashboard.');
+    } catch (error) {
+      console.warn('[Login] Could not sync login activity:', error);
     }
   };
 
@@ -56,7 +69,24 @@ export default function LoginPage() {
       const res = await Promise.race([authPromise, timeoutPromise]);
       if (res?.data?.session) {
         const u = (res.data.session as any).user;
-        setSessionCookies(u?.id, u?.email, 'student');
+        setSessionCookies(u?.id, u?.email, 'student', u?.user_metadata?.full_name);
+        if (activeTab === 'HOD') {
+          const access = await fetch('/api/admin/access', { cache: 'no-store' });
+          if (!access.ok) {
+            await supabase.auth.signOut();
+            document.cookie = 'careerpilot_session=; path=/; max-age=0; SameSite=Lax';
+            document.cookie = 'careerpilot_user_id=; path=/; max-age=0; SameSite=Lax';
+            setErrorMsg('Access denied. This account is not assigned a faculty, HOD, TPO, or administrator role.');
+            setLoading(false);
+            return;
+          }
+          const staff = await access.json();
+          setSessionCookies(u?.id, u?.email, staff.role, staff.fullName);
+          await recordLogin();
+          router.push('/admin/dashboard');
+          return;
+        }
+        await recordLogin();
         router.push('/dashboard');
         return;
       }
@@ -78,7 +108,10 @@ export default function LoginPage() {
         return;
       }
 
-      setSessionCookies(verification.user.id, verification.user.email, userRole);
+      setSessionCookies(verification.user.id, verification.user.email, userRole, verification.user.fullName);
+      if (isInstitutionalStaff) {
+        document.cookie = 'careerpilot_staff_demo=active; path=/; max-age=604800; SameSite=Lax';
+      }
       localStorage.setItem('careerpilot_current_user', JSON.stringify({
         ...verification.user,
         role: userRole,
@@ -88,7 +121,8 @@ export default function LoginPage() {
         fullName: verification.user.fullName,
         role: userRole,
       });
-      router.push('/dashboard');
+      await recordLogin();
+      router.push(isInstitutionalStaff ? '/admin/dashboard' : '/dashboard');
       return;
     }
 
@@ -113,7 +147,7 @@ export default function LoginPage() {
         college: 'PESITM Shivamogga',
         provider: 'credentials',
       });
-      setSessionCookies(reg.user?.id, reg.user?.email, 'student');
+      setSessionCookies(reg.user?.id, reg.user?.email, 'student', reg.user?.fullName);
       localStorage.setItem('careerpilot_current_user', JSON.stringify({
         ...reg.user,
         role: 'student',
@@ -123,6 +157,7 @@ export default function LoginPage() {
         fullName: cleanEmail.split('@')[0],
         role: 'student',
       });
+      await recordLogin();
       router.push('/dashboard');
       return;
     }

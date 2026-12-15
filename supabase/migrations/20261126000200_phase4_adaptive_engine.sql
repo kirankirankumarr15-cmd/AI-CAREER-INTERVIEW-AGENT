@@ -1,4 +1,4 @@
--- Phase 4: Adaptive interview engine storage
+-- Migration 20261126000200: Phase 4 adaptive interview engine storage
 -- Idempotent additions.
 
 ALTER TABLE public.interview_sessions
@@ -8,7 +8,7 @@ ALTER TABLE public.interview_sessions
 CREATE TABLE IF NOT EXISTS public.interview_topic_performance (
   id TEXT PRIMARY KEY,
   user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
-  session_id TEXT REFERENCES public.interview_sessions(id) ON DELETE CASCADE,
+  session_id UUID REFERENCES public.interview_sessions(id) ON DELETE CASCADE,
   topic TEXT NOT NULL,
   attempts INTEGER NOT NULL DEFAULT 0,
   average_score NUMERIC(5,2) NOT NULL DEFAULT 0,
@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS public.interview_topic_performance (
 
 CREATE TABLE IF NOT EXISTS public.interview_difficulty_changes (
   id TEXT PRIMARY KEY,
-  session_id TEXT REFERENCES public.interview_sessions(id) ON DELETE CASCADE,
+  session_id UUID REFERENCES public.interview_sessions(id) ON DELETE CASCADE,
   user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
   topic TEXT,
   previous_difficulty TEXT NOT NULL,
@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS public.interview_difficulty_changes (
 
 CREATE TABLE IF NOT EXISTS public.interview_question_history (
   id TEXT PRIMARY KEY,
-  session_id TEXT REFERENCES public.interview_sessions(id) ON DELETE CASCADE,
+  session_id UUID REFERENCES public.interview_sessions(id) ON DELETE CASCADE,
   user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
   question_number INTEGER,
   question_text TEXT NOT NULL,

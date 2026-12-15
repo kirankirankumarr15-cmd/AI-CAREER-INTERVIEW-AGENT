@@ -15,6 +15,8 @@ export async function clientLogout() {
       'careerpilot_user_id',
       'careerpilot_user_email',
       'careerpilot_user_role',
+      'careerpilot_user_name',
+      'careerpilot_staff_demo',
     ];
 
     for (const name of cookieNames) {

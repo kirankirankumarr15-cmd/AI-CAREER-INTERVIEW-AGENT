@@ -1,4 +1,4 @@
--- Phase 5: RAG Knowledge Base for PRISM
+-- Migration 20261126000400: Phase 5 RAG Knowledge Base for PRISM
 -- Uses pgvector (already enabled) with 1536-dim embeddings (Gemini gemini-embedding-001 / OpenAI text-embedding-3-small compatible).
 
 CREATE EXTENSION IF NOT EXISTS vector;

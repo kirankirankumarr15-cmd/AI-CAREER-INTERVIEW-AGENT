@@ -2,12 +2,18 @@ import { describe, it, expect, vi } from 'vitest';
 import zlib from 'zlib';
 
 vi.mock('server-only', () => ({}));
+vi.mock('../lib/rag/embeddings', () => ({
+  getEmbeddingConfig: () => ({ provider: 'test', model: 'test-embedding', dimensions: 4 }),
+  generateEmbeddings: vi.fn(async (texts: string[]) => texts.map(() => [1, 0, 0, 0])),
+  generateEmbedding: vi.fn(async () => [1, 0, 0, 0]),
+}));
 vi.mock('../lib/db/nodeDb', () => {
   const docs = new Map<string, any>();
   const chunks: any[] = [];
   const sources = new Map<string, any>();
   return {
     getSqliteDb: () => ({
+      exec: vi.fn(),
       prepare: (sql: string) => ({
         run: (...args: any[]) => {
           if (sql.includes('INSERT OR IGNORE INTO knowledge_sources')) {
@@ -31,6 +37,9 @@ vi.mock('../lib/db/nodeDb', () => {
             for (let i = chunks.length - 1; i >= 0; i--) {
               if (chunks[i].document_id === args[0]) chunks.splice(i, 1);
             }
+          } else if (sql.includes("SET status = 'indexed'")) {
+            const doc = docs.get(args[2]);
+            if (doc) docs.set(args[2], { ...doc, status: 'indexed' });
           }
           return { changes: 1 };
         },
@@ -43,7 +52,25 @@ vi.mock('../lib/db/nodeDb', () => {
           }
           return { c: docs.size };
         },
-        all: () => chunks,
+        all: (...args: any[]) => {
+          if (!sql.includes('FROM knowledge_chunks')) return chunks;
+          let rows = chunks.filter((chunk) => docs.get(chunk.document_id)?.status === 'indexed');
+          const filterColumns = [
+            ['LOWER(category) = LOWER(?)', 'category'],
+            ['LOWER(topic) = LOWER(?)', 'topic'],
+            ['LOWER(company) = LOWER(?)', 'company'],
+            ['LOWER(job_role) = LOWER(?)', 'job_role'],
+            ['LOWER(source_type) = LOWER(?)', 'source_type'],
+          ];
+          let argIndex = 0;
+          for (const [condition, field] of filterColumns) {
+            if (sql.includes(condition)) {
+              const expected = String(args[argIndex++] || '').toLowerCase();
+              rows = rows.filter((row) => String(row[field] || '').toLowerCase() === expected);
+            }
+          }
+          return rows;
+        },
       }),
     }),
   };
@@ -59,6 +86,7 @@ import {
 import { ALL_KNOWLEDGE_CATEGORIES, categorizeContent } from '../lib/rag/categories';
 import { SEEDED_PUBLIC_SOURCES } from '../lib/research/sources';
 import { localKnowledgeStore } from '../lib/rag/localStore';
+import { buildKnowledgeContext, chunkText, ingestKnowledgeDocument, retrieveKnowledge } from '../lib/rag/knowledgeBase';
 
 /** Builds a minimal valid PPTX (ZIP) buffer in memory for testing slide extraction. */
 function buildMockPptxBuffer(slides: Array<{ title: string; body: string }>): Buffer {
@@ -110,6 +138,29 @@ function buildMockPptxBuffer(slides: Array<{ title: string; body: string }>): Bu
   return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
+function buildMockPdfBuffer(text: string): Buffer {
+  const escapedText = text.replace(/([\\()])/g, '\\$1');
+  const stream = `BT /F1 12 Tf 72 720 Td (${escapedText}) Tj ET`;
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`,
+  ];
+  const parts = ['%PDF-1.4\n'];
+  const offsets = [0];
+  for (let i = 0; i < objects.length; i++) {
+    offsets.push(Buffer.byteLength(parts.join('')));
+    parts.push(`${i + 1} 0 obj\n${objects[i]}\nendobj\n`);
+  }
+  const xrefOffset = Buffer.byteLength(parts.join(''));
+  parts.push(`xref\n0 ${offsets.length}\n0000000000 65535 f \n`);
+  parts.push(offsets.slice(1).map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join(''));
+  parts.push(`trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+  return Buffer.from(parts.join(''), 'utf-8');
+}
+
 describe('PRISM Automated Knowledge Engine (Phases 2-7 & 15-16)', () => {
   it('covers all 47+ core categories and seeded public sources', () => {
     expect(ALL_KNOWLEDGE_CATEGORIES.length).toBeGreaterThanOrEqual(47);
@@ -140,6 +191,24 @@ describe('PRISM Automated Knowledge Engine (Phases 2-7 & 15-16)', () => {
     const pptxText = extractTextFromPptxBuffer(pptxBuf);
     expect(pptxText).toContain('Slide 1: Binary Search Trees');
     expect(pptxText).toContain('Slide 2: AVL Rotations');
+  });
+
+  it('extracts searchable text from a PDF document', async () => {
+    const pdfText = 'Distributed caching reduces repeated database reads while cache invalidation prevents stale records after a write.';
+    const extracted = await extractTextFromBuffer(buildMockPdfBuffer(pdfText), 'distributed-cache.pdf');
+    expect(extracted).toContain('Distributed caching');
+    expect(extracted).toContain('cache invalidation');
+  });
+
+  it('keeps chunk limits and overlap while preserving all source text', () => {
+    const source = 'A'.repeat(240);
+    const chunks = chunkText(source, 100, 20);
+
+    expect(chunks).toHaveLength(3);
+    expect(chunks.every((chunk) => chunk.length <= 100)).toBe(true);
+    expect(chunks[1].slice(0, 20)).toBe(chunks[0].slice(-20));
+    expect(chunks[2].slice(0, 20)).toBe(chunks[1].slice(-20));
+    expect(chunks[0] + chunks.slice(1).map((chunk) => chunk.slice(20)).join('')).toBe(source);
   });
 
   it('detects low-quality boilerplate content and sanitizes untrusted text', () => {
@@ -191,5 +260,48 @@ describe('PRISM Automated Knowledge Engine (Phases 2-7 & 15-16)', () => {
 
     localKnowledgeStore.deleteDocument(doc.id);
     expect(localKnowledgeStore.findDocumentByHash(hash)).toBeUndefined();
+  });
+
+  it('ingests, embeds, filters, retrieves, and prepares local document context', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', '');
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', '');
+    const content = 'PostgreSQL B-tree indexes keep keys ordered and support efficient equality and range lookups. Index selectivity and composite index column order affect query planning.';
+    let documentId: string | undefined;
+
+    try {
+      const ingested = await ingestKnowledgeDocument({
+        input: {
+          title: `RAG Integration Test ${Date.now()}`,
+          category: 'DBMS',
+          topic: 'Indexing',
+          jobRole: 'Software Developer (SDE)',
+          company: 'Google',
+          sourceType: 'unit_test',
+        },
+        content,
+      });
+      documentId = ingested.document.id;
+
+      const retrieved = await retrieveKnowledge({
+        query: 'PostgreSQL B-tree index range lookups',
+        filters: { topic: 'Indexing', company: 'Google' },
+        matchCount: 3,
+        minSimilarity: 0.1,
+      });
+      const excluded = await retrieveKnowledge({
+        query: 'PostgreSQL B-tree index range lookups',
+        filters: { company: 'Microsoft' },
+        matchCount: 3,
+        minSimilarity: 0.1,
+      });
+
+      expect(retrieved.mode).toBe('local_hybrid');
+      expect(retrieved.results.some((result) => result.documentId === documentId)).toBe(true);
+      expect(excluded.results.some((result) => result.documentId === documentId)).toBe(false);
+      expect(buildKnowledgeContext(retrieved.results)).toContain(content);
+    } finally {
+      if (documentId) localKnowledgeStore.deleteDocument(documentId);
+      vi.unstubAllEnvs();
+    }
   });
 });

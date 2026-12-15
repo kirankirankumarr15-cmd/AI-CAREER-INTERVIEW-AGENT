@@ -6,15 +6,17 @@
 -- 1. Organizations & Roles
 CREATE TABLE IF NOT EXISTS public.organizations (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  name TEXT NOT NULL UNIQUE,
-  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  short_code TEXT NOT NULL UNIQUE,
+  org_type TEXT DEFAULT 'college'
+    CHECK (org_type IN ('college', 'company', 'bootcamp')),
   created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL
 );
 
 -- Seed default college organization
-INSERT INTO public.organizations (name, code)
+INSERT INTO public.organizations (name, short_code)
 VALUES ('PES Institute of Technology and Management', 'PESITM')
-ON CONFLICT (code) DO NOTHING;
+ON CONFLICT (short_code) DO NOTHING;
 
 -- Roles table
 CREATE TABLE IF NOT EXISTS public.roles (
@@ -31,18 +33,21 @@ ON CONFLICT (id) DO NOTHING;
 -- 2. Organization Members (Authoritative Server-Assigned RBAC)
 CREATE TABLE IF NOT EXISTS public.organization_members (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  organization_id UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
-  user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-  role TEXT NOT NULL REFERENCES public.roles(id) DEFAULT 'student',
+  org_id UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('student', 'tpo', 'admin')),
   invited_by UUID REFERENCES auth.users(id),
   created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL,
-  CONSTRAINT unique_org_user UNIQUE (organization_id, user_id)
+  CONSTRAINT unique_org_user UNIQUE (org_id, user_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_org_members_user ON public.organization_members(user_id);
 CREATE INDEX IF NOT EXISTS idx_org_members_role ON public.organization_members(role);
 
 -- 3. Upgrade profiles table role check
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'student';
+
 ALTER TABLE public.profiles 
   DROP CONSTRAINT IF EXISTS profiles_role_check;
 
@@ -89,10 +94,10 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 
-CREATE OR REPLACE FUNCTION public.is_admin(p_user_id UUID)
+CREATE OR REPLACE FUNCTION public.is_admin(user_id UUID)
 RETURNS BOOLEAN AS $$
 BEGIN
-  RETURN public.get_user_role(p_user_id) = 'admin';
+  RETURN public.get_user_role(user_id) = 'admin';
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 

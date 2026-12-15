@@ -1,4 +1,4 @@
--- Migration: ChatGPT-Style Experience Enhancements
+-- Migration 20261014000200: ChatGPT-Style Experience Enhancements
 -- Adds session metadata, message token/feedback tracking, and usage quotas
 
 -- 1. Enhance chat_sessions table

@@ -1,4 +1,4 @@
--- Migration: 20261014_phase0_interviewer_engine
+-- Migration: 20261014000300_phase0_interviewer_engine
 -- Purpose: Extend interview tables for real turn-based dialog management (F21),
 --          add interview_memory and interview_turn_events (RLS on all).
 
@@ -529,7 +529,7 @@ CREATE TABLE IF NOT EXISTS peer_feedback (
 CREATE TABLE IF NOT EXISTS share_links (
   id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id       UUID REFERENCES profiles(id) ON DELETE CASCADE NOT NULL,
-  token         TEXT UNIQUE NOT NULL DEFAULT encode(gen_random_bytes(16), 'hex'),
+  token         TEXT UNIQUE NOT NULL DEFAULT encode(extensions.gen_random_bytes(16), 'hex'),
   scope         TEXT[] DEFAULT ARRAY[]::TEXT[],  -- ['report','resume','roadmap']
   expires_at    TIMESTAMP WITH TIME ZONE NOT NULL,
   revoked_at    TIMESTAMP WITH TIME ZONE,

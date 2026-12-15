@@ -206,9 +206,12 @@ export async function extractTextFromBuffer(buffer: Buffer, fileName: string): P
     const PDFParse = mod.PDFParse || mod.default?.PDFParse;
     if (PDFParse) {
       const parser = new PDFParse({ data: buffer });
-      const result = await parser.getText();
-      await parser.destroy?.();
-      return sanitizeDocumentText(result?.text || '');
+      try {
+        const result = await parser.getText();
+        return sanitizeDocumentText(result?.text || '');
+      } finally {
+        await parser.destroy?.();
+      }
     }
     const pdfParse = mod.default || mod;
     const data = await pdfParse(buffer);

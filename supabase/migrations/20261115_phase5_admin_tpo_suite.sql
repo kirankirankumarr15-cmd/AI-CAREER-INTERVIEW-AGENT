@@ -688,10 +688,10 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, auth;
 
-CREATE OR REPLACE FUNCTION public.is_admin(p_user_id UUID)
+CREATE OR REPLACE FUNCTION public.is_admin(user_id UUID)
 RETURNS BOOLEAN AS $$
 BEGIN
-  RETURN public.get_user_role(p_user_id) IN ('super_admin','institution_admin','admin');
+  RETURN public.get_user_role(user_id) IN ('super_admin','institution_admin','admin');
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, auth;
 

@@ -3,7 +3,7 @@ import 'server-only';
 import crypto from 'crypto';
 import { createClient } from '@/utils/supabase/server';
 import { createClient as createSupabaseAdmin } from '@supabase/supabase-js';
-import { generateEmbedding, getEmbeddingConfig } from './embeddings';
+import { generateEmbedding, generateEmbeddings, getEmbeddingConfig } from './embeddings';
 import { extractTextFromBuffer, sanitizeDocumentText } from './extractors';
 import { categorizeContent } from './categories';
 import { localKnowledgeStore } from './localStore';
@@ -42,7 +42,10 @@ export interface RetrievalFilters {
   sourceType?: string;
 }
 
-const EMBEDDING_VERSION = 'v1';
+const EMBEDDING_VERSION = 'v2';
+const QUERY_EMBEDDING_CACHE_TTL_MS = 15 * 60 * 1000;
+const QUERY_EMBEDDING_CACHE_MAX = 128;
+const queryEmbeddingCache = new Map<string, { embedding: number[]; expiresAt: number }>();
 
 function getAdminClient() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -62,43 +65,30 @@ function cleanText(text: string): string {
 export function chunkText(text: string, maxChars = 1400, overlap = 180): string[] {
   const cleaned = cleanText(text);
   if (!cleaned) return [];
-  const paragraphs = cleaned.split(/\n\n+/);
+  const chunkSize = Math.max(1, Math.floor(maxChars));
+  const overlapSize = Math.max(0, Math.min(Math.floor(overlap), chunkSize - 1));
   const chunks: string[] = [];
-  let current = '';
+  let start = 0;
 
-  const pushCurrent = () => {
-    const c = current.trim();
-    if (c) chunks.push(c);
-    current = '';
-  };
-
-  for (const para of paragraphs) {
-    const p = para.trim();
-    if (!p) continue;
-    if (p.length > maxChars) {
-      pushCurrent();
-      for (let i = 0; i < p.length; i += maxChars - overlap) {
-        const part = p.slice(i, i + maxChars).trim();
-        if (part) chunks.push(part);
-        if (i + maxChars >= p.length) break;
+  while (start < cleaned.length) {
+    let end = Math.min(start + chunkSize, cleaned.length);
+    if (end < cleaned.length) {
+      const paragraphBoundary = cleaned.lastIndexOf('\n\n', end);
+      const wordBoundary = cleaned.lastIndexOf(' ', end);
+      if (paragraphBoundary > start + chunkSize * 0.5) {
+        end = paragraphBoundary;
+      } else if (wordBoundary > start + chunkSize * 0.75) {
+        end = wordBoundary;
       }
-      continue;
     }
-    if ((current + '\n\n' + p).trim().length > maxChars) {
-      pushCurrent();
-      current = p;
-    } else {
-      current = current ? `${current}\n\n${p}` : p;
-    }
-  }
-  pushCurrent();
 
-  if (chunks.length <= 1) return chunks;
-  return chunks.map((c, i) => {
-    if (i === 0) return c;
-    const prevTail = chunks[i - 1].slice(-overlap).trim();
-    return prevTail ? `${prevTail}\n${c}`.trim() : c;
-  });
+    const chunk = cleaned.slice(start, end).trim();
+    if (chunk) chunks.push(chunk);
+    if (end >= cleaned.length) break;
+    start = Math.max(start + 1, end - overlapSize);
+  }
+
+  return chunks;
 }
 
 function hashContent(text: string): string {
@@ -120,7 +110,7 @@ export async function ingestKnowledgeDocument(params: {
   if (!content) throw new Error('Document content is empty after extraction/cleaning');
 
   const resolvedCategory = categorizeContent(input.title, content, input.category);
-  const contentHash = hashContent(`${input.title}\n${content}`);
+  const contentHash = hashContent(content);
   const embConfig = getEmbeddingConfig();
 
   // 1. Duplicate check in local SQLite store
@@ -154,54 +144,39 @@ export async function ingestKnowledgeDocument(params: {
   });
 
   try {
-    const chunks = chunkText(content).slice(0, 60);
+    const chunks = chunkText(content);
     if (chunks.length === 0) throw new Error('No chunks generated from document');
 
-    const localChunks: Array<{
-      chunkIndex: number;
-      content: string;
-      embedding: number[] | null;
-      embeddingModel: string;
-      embeddingVersion: string;
-      category: string;
-      topic?: string;
-      jobRole?: string;
-      company?: string;
-      sourceUrl?: string;
-      sourceType?: string;
-      documentTitle: string;
-      metadata?: Record<string, any>;
-    }> = [];
-
-    for (let i = 0; i < chunks.length; i++) {
-      const chunkContent = chunks[i];
-      let embedding: number[] | null = null;
-      try {
-        embedding = await generateEmbedding(chunkContent);
-      } catch (embErr) {
-        console.warn(`[RAG] Embedding warning on chunk ${i}:`, embErr instanceof Error ? embErr.message : embErr);
-      }
-      localChunks.push({
-        chunkIndex: i,
-        content: chunkContent,
-        embedding,
-        embeddingModel: embConfig.model,
-        embeddingVersion: EMBEDDING_VERSION,
-        category: resolvedCategory,
-        topic: input.topic,
-        jobRole: input.jobRole,
-        company: input.company,
-        sourceUrl: input.sourceUrl,
-        sourceType: input.sourceType || 'upload',
-        documentTitle: input.title,
-        metadata: {
-          ...(input.metadata || {}),
-          chunk_index: i,
-          embedding_model: embConfig.model,
-          embedding_version: EMBEDDING_VERSION,
-        },
-      });
+    let vectors: number[][] = [];
+    let embeddingError: string | undefined;
+    try {
+      vectors = await generateEmbeddings(chunks);
+    } catch (error) {
+      embeddingError = error instanceof Error ? error.message : 'Embedding generation failed';
+      console.warn('[RAG] Document embeddings unavailable; preserving text for keyword search:', embeddingError);
     }
+
+    const localChunks = chunks.map((chunkContent, i) => ({
+      chunkIndex: i,
+      content: chunkContent,
+      embedding: vectors[i] || null,
+      embeddingModel: embConfig.model,
+      embeddingVersion: EMBEDDING_VERSION,
+      category: resolvedCategory,
+      topic: input.topic,
+      jobRole: input.jobRole,
+      company: input.company,
+      sourceUrl: input.sourceUrl,
+      sourceType: input.sourceType || 'upload',
+      documentTitle: input.title,
+      metadata: {
+        ...(input.metadata || {}),
+        chunk_index: i,
+        embedding_provider: embConfig.provider,
+        embedding_model: embConfig.model,
+        embedding_version: EMBEDDING_VERSION,
+      },
+    }));
 
     localKnowledgeStore.saveChunksAndEmbeddings({
       documentId: insertedLocal.id,
@@ -209,7 +184,7 @@ export async function ingestKnowledgeDocument(params: {
     });
 
     // 3. Best-effort sync to Supabase if service role is configured
-    if (hasSupabaseServiceRole()) {
+    if (hasSupabaseServiceRole() && !embeddingError) {
       try {
         const db = getAdminClient();
         if (db) {
@@ -277,6 +252,7 @@ export async function ingestKnowledgeDocument(params: {
       chunksIndexed: localChunks.length,
       embeddingsGenerated: localChunks.filter((c) => c.embedding !== null).length,
       embedding: { ...embConfig, version: EMBEDDING_VERSION },
+      warning: embeddingError,
     };
   } catch (err: any) {
     localKnowledgeStore.markDocumentFailed(insertedLocal.id, err?.message || 'Ingestion failed');
@@ -289,41 +265,87 @@ export async function retrieveKnowledge(params: {
   filters?: RetrievalFilters;
   matchCount?: number;
   minSimilarity?: number;
+  fallbackToUnfiltered?: boolean;
+  cacheQueryEmbedding?: boolean;
+  timeoutMs?: number;
 }) {
   const query = (params.query || '').trim();
   const embConfig = getEmbeddingConfig();
   if (!query) {
-    return { results: [], query, filters: params.filters || {}, embedding: embConfig };
+    return {
+      results: [],
+      query,
+      filters: params.filters || {},
+      embedding: embConfig,
+      timings: { embeddingMs: 0, vectorSearchMs: 0, localSearchMs: 0 },
+    };
   }
 
   const started = Date.now();
   const filters = params.filters || {};
   const matchCount = Math.max(1, Math.min(params.matchCount ?? 5, 12));
   const minSimilarity = params.minSimilarity ?? 0.38;
+  const deadline = Date.now() + Math.max(250, params.timeoutMs ?? 5000);
 
   let queryEmbedding: number[] | null = null;
-  try {
-    queryEmbedding = await generateEmbedding(query);
-  } catch (err) {
-    console.warn('[RAG] Query embedding failed; using keyword retrieval:', err instanceof Error ? err.message : err);
+  const embeddingStartedAt = Date.now();
+  const cacheKey = crypto.createHash('sha256')
+    .update(`${embConfig.provider}:${embConfig.model}:${query.toLowerCase().replace(/\s+/g, ' ')}`)
+    .digest('hex');
+  if (params.cacheQueryEmbedding) {
+    const cached = queryEmbeddingCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      queryEmbedding = cached.embedding;
+      queryEmbeddingCache.delete(cacheKey);
+      queryEmbeddingCache.set(cacheKey, cached);
+    } else if (cached) {
+      queryEmbeddingCache.delete(cacheKey);
+    }
   }
+  if (!queryEmbedding) {
+    try {
+      queryEmbedding = await generateEmbedding(query, Math.max(250, deadline - Date.now()));
+      if (params.cacheQueryEmbedding) {
+        queryEmbeddingCache.set(cacheKey, {
+          embedding: queryEmbedding,
+          expiresAt: Date.now() + QUERY_EMBEDDING_CACHE_TTL_MS,
+        });
+        if (queryEmbeddingCache.size > QUERY_EMBEDDING_CACHE_MAX) {
+          const oldestKey = queryEmbeddingCache.keys().next().value;
+          if (oldestKey) queryEmbeddingCache.delete(oldestKey);
+        }
+      }
+    } catch (err) {
+      console.warn('[RAG] Query embedding failed; using keyword retrieval:', err instanceof Error ? err.message : err);
+    }
+  }
+  const embeddingMs = Date.now() - embeddingStartedAt;
 
   // Try Supabase hybrid/vector RPC first if configured & embedding available
+  let vectorSearchMs = 0;
   if (hasSupabaseServiceRole() && queryEmbedding) {
     try {
       const db = await createClient();
-      const hybrid = await (db as any).rpc('match_knowledge_chunks_hybrid', {
-        query_embedding: queryEmbedding,
-        query_text: query,
-        match_count: matchCount,
-        filter_category: filters.category || null,
-        filter_topic: filters.topic || null,
-        filter_company: filters.company || null,
-        filter_job_role: filters.jobRole || null,
-        filter_source_type: filters.sourceType || null,
-      });
-      if (!hybrid.error && Array.isArray(hybrid.data) && hybrid.data.length > 0) {
-        const results = hybrid.data
+      const search = async (activeFilters: RetrievalFilters) => {
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) return { data: [], error: new Error('Knowledge retrieval timed out') };
+        const searchStartedAt = Date.now();
+        const response = await (db as any).rpc('match_knowledge_chunks_hybrid', {
+          query_embedding: queryEmbedding,
+          query_text: query,
+          match_count: matchCount,
+          filter_category: activeFilters.category || null,
+          filter_topic: activeFilters.topic || null,
+          filter_company: activeFilters.company || null,
+          filter_job_role: activeFilters.jobRole || null,
+          filter_source_type: activeFilters.sourceType || null,
+        }).abortSignal(AbortSignal.timeout(remainingMs));
+        vectorSearchMs += Date.now() - searchStartedAt;
+        return response;
+      };
+      let hybrid = await search(filters);
+      if (!hybrid.error && Array.isArray(hybrid.data)) {
+        let results = hybrid.data
           .filter((r: any) => typeof r.similarity !== 'number' || r.similarity >= minSimilarity)
           .map((r: any) => ({
             id: r.id,
@@ -342,8 +364,35 @@ export async function retrieveKnowledge(params: {
             hybridScore: r.hybrid_score ?? r.similarity,
             metadata: r.metadata || {},
           }));
+        if (results.length === 0 && params.fallbackToUnfiltered && Object.values(filters).some(Boolean) && Date.now() < deadline) {
+          hybrid = await search({});
+          if (!hybrid.error && Array.isArray(hybrid.data)) {
+            results = hybrid.data
+              .filter((r: any) => typeof r.similarity !== 'number' || r.similarity >= minSimilarity)
+              .map((r: any) => ({
+                id: r.id,
+                documentId: r.document_id,
+                chunkIndex: r.chunk_index,
+                content: r.content,
+                category: r.category,
+                topic: r.topic,
+                jobRole: r.job_role,
+                company: r.company,
+                sourceUrl: r.source_url,
+                sourceType: r.source_type,
+                documentTitle: r.document_title,
+                similarity: r.similarity,
+                textRank: r.text_rank ?? null,
+                hybridScore: r.hybrid_score ?? r.similarity,
+                metadata: r.metadata || {},
+              }));
+          }
+        }
         if (results.length > 0) {
-          return { results, query, filters, embedding: embConfig, matchCount, mode: 'supabase_hybrid', latencyMs: Date.now() - started };
+          return {
+            results, query, filters, embedding: embConfig, matchCount, mode: 'supabase_hybrid',
+            latencyMs: Date.now() - started, timings: { embeddingMs, vectorSearchMs, localSearchMs: 0 },
+          };
         }
       }
     } catch {
@@ -351,13 +400,24 @@ export async function retrieveKnowledge(params: {
     }
   }
 
-  const localResults = localKnowledgeStore.hybridSearch({
+  const localSearchStartedAt = Date.now();
+  let localResults = localKnowledgeStore.hybridSearch({
     query,
     queryEmbedding,
     matchCount,
     minSimilarity,
     filters,
   });
+  if (localResults.length === 0 && params.fallbackToUnfiltered && Object.values(filters).some(Boolean) && Date.now() < deadline) {
+    localResults = localKnowledgeStore.hybridSearch({
+      query,
+      queryEmbedding,
+      matchCount,
+      minSimilarity,
+      filters: {},
+    });
+  }
+  const localSearchMs = Date.now() - localSearchStartedAt;
 
   return {
     results: localResults,
@@ -367,6 +427,7 @@ export async function retrieveKnowledge(params: {
     matchCount,
     mode: queryEmbedding ? 'local_hybrid' : 'local_keyword',
     latencyMs: Date.now() - started,
+    timings: { embeddingMs, vectorSearchMs, localSearchMs },
   };
 }
 
@@ -401,17 +462,12 @@ export async function reprocessKnowledgeDocument(id: string, requestedBy?: strin
   if (!content) throw new Error('No existing chunk content available to reprocess. Please re-upload the document.');
 
   const embConfig = getEmbeddingConfig();
-  const chunks = chunkText(content).slice(0, 60);
-  const rebuilt = [];
-  for (let i = 0; i < chunks.length; i++) {
-    let embedding: number[] | null = null;
-    try {
-      embedding = await generateEmbedding(chunks[i]);
-    } catch {}
-    rebuilt.push({
+  const chunks = chunkText(content);
+  const vectors = await generateEmbeddings(chunks);
+  const rebuilt = chunks.map((chunkContent, i) => ({
       chunkIndex: i,
-      content: chunks[i],
-      embedding,
+      content: chunkContent,
+      embedding: vectors[i],
       embeddingModel: embConfig.model,
       embeddingVersion: EMBEDDING_VERSION,
       category: found.doc.category || 'General',
@@ -421,9 +477,14 @@ export async function reprocessKnowledgeDocument(id: string, requestedBy?: strin
       sourceUrl: found.doc.source_url || undefined,
       sourceType: found.doc.source_type || 'upload',
       documentTitle: found.doc.title,
-      metadata: { ...(found.doc.metadata || {}), reprocessedBy: requestedBy || null },
-    });
-  }
+      metadata: {
+        ...(found.doc.metadata || {}),
+        reprocessedBy: requestedBy || null,
+        embedding_provider: embConfig.provider,
+        embedding_model: embConfig.model,
+        embedding_version: EMBEDDING_VERSION,
+      },
+    }));
   localKnowledgeStore.saveChunksAndEmbeddings({ documentId: id, chunks: rebuilt });
   return { document: localKnowledgeStore.getDocumentWithChunks(id)?.doc, chunksIndexed: rebuilt.length, reindexed: true };
 }

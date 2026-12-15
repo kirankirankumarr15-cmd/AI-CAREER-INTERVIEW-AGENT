@@ -2,6 +2,7 @@ import { updateSession } from '@/utils/supabase/middleware';
 import { type NextRequest, NextResponse } from 'next/server';
 
 const PROTECTED_PATHS = [
+  '/admin',
   '/dashboard',
   '/profile',
   '/documents',

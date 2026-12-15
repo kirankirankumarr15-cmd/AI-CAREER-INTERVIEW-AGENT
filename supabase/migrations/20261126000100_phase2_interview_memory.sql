@@ -1,4 +1,4 @@
--- Phase 2: Interview intelligence & conversational memory
+-- Migration 20261126000100: Phase 2 interview intelligence and conversational memory
 -- Idempotent additions for existing PRISM interview tables.
 
 ALTER TABLE public.interview_sessions
@@ -11,7 +11,7 @@ ALTER TABLE public.interview_sessions
 
 CREATE TABLE IF NOT EXISTS public.interview_messages (
   id TEXT PRIMARY KEY,
-  session_id TEXT NOT NULL REFERENCES public.interview_sessions(id) ON DELETE CASCADE,
+  session_id UUID NOT NULL REFERENCES public.interview_sessions(id) ON DELETE CASCADE,
   user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
   speaker TEXT NOT NULL CHECK (speaker IN ('ai', 'user', 'system')),
   message TEXT NOT NULL,

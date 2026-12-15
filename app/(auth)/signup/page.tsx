@@ -169,6 +169,14 @@ export default function StudentSignUpPage() {
         document.cookie = `careerpilot_user_id=${encodeURIComponent(reg.user.id)}; path=/; max-age=604800; SameSite=Lax`;
         document.cookie = `careerpilot_user_email=${encodeURIComponent(email.trim())}; path=/; max-age=604800; SameSite=Lax`;
         document.cookie = `careerpilot_user_role=student; path=/; max-age=604800; SameSite=Lax`;
+        document.cookie = `careerpilot_user_name=${encodeURIComponent(fullName.trim())}; path=/; max-age=604800; SameSite=Lax`;
+      }
+      document.cookie = 'careerpilot_staff_demo=; path=/; max-age=0; SameSite=Lax';
+      try {
+        const syncResponse = await fetch('/api/auth/track-login', { method: 'POST' });
+        if (!syncResponse.ok) console.warn('[Signup] Could not sync login activity to the dashboard.');
+      } catch (syncError) {
+        console.warn('[Signup] Could not sync login activity:', syncError);
       }
 
       // 5. Sync profile store

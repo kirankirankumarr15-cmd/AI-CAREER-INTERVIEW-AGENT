@@ -1,4 +1,4 @@
--- Phase 2-7: Complete Automated Interview Knowledge Engine Tables
+-- Migration 20261209000100: Automated Interview Knowledge Engine tables
 -- Safely extends existing knowledge_documents & knowledge_chunks tables without duplicating them.
 
 CREATE EXTENSION IF NOT EXISTS vector;

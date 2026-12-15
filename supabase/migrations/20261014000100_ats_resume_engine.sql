@@ -1,4 +1,4 @@
--- Migration: ATS Score Checker & ATS-Friendly Resume Builder
+-- Migration 20261014000100: ATS Score Checker & ATS-Friendly Resume Builder
 -- Tables: resume_versions, resume_files, jd_cache, ats_analyses
 
 -- 1. resume_versions table

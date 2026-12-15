@@ -68,10 +68,7 @@ export async function POST(req: Request) {
     };
     const upd = await admin.from(DB.answers).update(row).eq(DB.a.sessionId, sessionId).eq(DB.a.questionId, questionId).select("id");
     if (upd.error) throw upd.error;
-    if (!upd.data?.length) {
-      const ins = await admin.from(DB.answers).insert({ ...row, [DB.a.sessionId]: sessionId, [DB.a.questionId]: questionId, [DB.a.userId]: user.id });
-      if (ins.error) throw ins.error;
-    }
+    if (!upd.data?.length) throw new Error("Interview question disappeared before evaluation was saved.");
 
     // Respect the interview mode: feedback is only returned during the interview if the mode allows it.
     const reveal = session[DB.s.feedbackMode] === DB.immediateValue;

@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import { DatabaseSync } from 'node:sqlite';
 import { PRACTICE_SUBJECTS, PRACTICE_QUESTIONS, type PracticeQuestion } from '../practice/practiceBank.ts';
-import { INTERVIEW_QUESTION_BANK, type InterviewBankQuestion } from '../interview/questionBank.ts';
+import { INTERVIEW_QUESTION_BANK } from '../interview/questionBank.ts';
 
 export interface UserProgressData {
   totalSolved: number;
@@ -794,7 +794,7 @@ export const nodeDb = {
     const attemptsMap: UserProgressData['attempts'] = {};
     let totalSolved = 0;
     let totalCorrectCount = 0;
-    let totalAttemptedCount = attempts.length;
+    const totalAttemptedCount = attempts.length;
 
     const distinctDays = new Set<string>();
 
@@ -861,7 +861,7 @@ export const nodeDb = {
 
   getCohortSummary() {
     const db = getDb();
-    const students = db.prepare('SELECT id, email, full_name FROM users WHERE role = "student"').all() as Array<{
+    const students = db.prepare("SELECT id, email, full_name FROM users WHERE role = 'student'").all() as Array<{
       id: string;
       email: string;
       full_name: string;
@@ -881,13 +881,14 @@ export const nodeDb = {
       totalRegisteredStudents: students.length,
       activePracticingStudents: activeStudents,
       cohortTotalSolved: totalSolved,
+      totalAttemptRecords: allAttempts.length,
       cohortAverageSolved: avgSolved,
     };
   },
 
   getAllStudentsProgress() {
     const db = getDb();
-    const students = db.prepare('SELECT id, email, full_name, college FROM users WHERE role = "student"').all() as Array<{
+    const students = db.prepare("SELECT id, email, full_name, college FROM users WHERE role = 'student'").all() as Array<{
       id: string;
       email: string;
       full_name: string;
@@ -1107,6 +1108,15 @@ export const nodeDb = {
       INSERT INTO interview_turns (
         id, session_id, user_id, turn_index, question_text, category, student_answer, answer_score, evaluation
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        session_id = excluded.session_id,
+        user_id = excluded.user_id,
+        turn_index = excluded.turn_index,
+        question_text = excluded.question_text,
+        category = excluded.category,
+        student_answer = excluded.student_answer,
+        answer_score = excluded.answer_score,
+        evaluation = excluded.evaluation
     `);
     stmt.run(
       turnId,
@@ -1153,6 +1163,13 @@ export const nodeDb = {
     db.prepare(`
       INSERT INTO interview_messages (id, session_id, user_id, speaker, message, question_number, metadata)
       VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        session_id = excluded.session_id,
+        user_id = excluded.user_id,
+        speaker = excluded.speaker,
+        message = excluded.message,
+        question_number = excluded.question_number,
+        metadata = excluded.metadata
     `).run(
       id,
       message.sessionId,
@@ -1293,10 +1310,20 @@ export const nodeDb = {
 
   recordQuestionHistory(entry: { sessionId: string; userId: string; questionNumber?: number; questionText: string; topic?: string; difficulty?: string; source?: string }) {
     const db = getDb();
-    const id = `qh-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const id = entry.questionNumber === undefined
+      ? `qh-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      : `qh-${entry.sessionId}-${entry.questionNumber}`;
     db.prepare(`
       INSERT INTO interview_question_history (id, session_id, user_id, question_number, question_text, topic, difficulty, source)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        session_id = excluded.session_id,
+        user_id = excluded.user_id,
+        question_number = excluded.question_number,
+        question_text = excluded.question_text,
+        topic = excluded.topic,
+        difficulty = excluded.difficulty,
+        source = excluded.source
     `).run(id, entry.sessionId, entry.userId, entry.questionNumber ?? null, entry.questionText, entry.topic || null, entry.difficulty || null, entry.source || 'gemini');
     return id;
   },

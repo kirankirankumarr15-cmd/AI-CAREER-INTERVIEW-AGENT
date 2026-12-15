@@ -1,4 +1,4 @@
--- PRISM Interview Intelligence & Structured Question Bank Migration
+-- Migration 20261125000200: PRISM Interview Intelligence & Structured Question Bank
 -- Module: Adaptive AI Interviewer Engine
 
 CREATE TABLE IF NOT EXISTS public.interview_question_bank (
@@ -22,14 +22,14 @@ CREATE INDEX IF NOT EXISTS idx_iqb_difficulty ON public.interview_question_bank(
 CREATE INDEX IF NOT EXISTS idx_iqb_category ON public.interview_question_bank(category);
 CREATE INDEX IF NOT EXISTS idx_iqb_company ON public.interview_question_bank(company_tag);
 
--- Ensure interview_turns has full rubric evaluation columns
-ALTER TABLE public.interview_turns ADD COLUMN IF NOT EXISTS technical_accuracy INT;
-ALTER TABLE public.interview_turns ADD COLUMN IF NOT EXISTS relevance INT;
-ALTER TABLE public.interview_turns ADD COLUMN IF NOT EXISTS communication_clarity INT;
-ALTER TABLE public.interview_turns ADD COLUMN IF NOT EXISTS answer_structure INT;
-ALTER TABLE public.interview_turns ADD COLUMN IF NOT EXISTS problem_solving INT;
-ALTER TABLE public.interview_turns ADD COLUMN IF NOT EXISTS feedback_evidence TEXT;
-ALTER TABLE public.interview_turns ADD COLUMN IF NOT EXISTS feedback_improvement TEXT;
+-- Store rubric details on the existing per-question interview records.
+ALTER TABLE public.interview_questions ADD COLUMN IF NOT EXISTS technical_accuracy INT;
+ALTER TABLE public.interview_questions ADD COLUMN IF NOT EXISTS relevance INT;
+ALTER TABLE public.interview_questions ADD COLUMN IF NOT EXISTS communication_clarity INT;
+ALTER TABLE public.interview_questions ADD COLUMN IF NOT EXISTS answer_structure INT;
+ALTER TABLE public.interview_questions ADD COLUMN IF NOT EXISTS problem_solving INT;
+ALTER TABLE public.interview_questions ADD COLUMN IF NOT EXISTS feedback_evidence TEXT;
+ALTER TABLE public.interview_questions ADD COLUMN IF NOT EXISTS feedback_improvement TEXT;
 
 -- Ensure interview_sessions has adaptive tracking columns
 ALTER TABLE public.interview_sessions ADD COLUMN IF NOT EXISTS company_name TEXT;

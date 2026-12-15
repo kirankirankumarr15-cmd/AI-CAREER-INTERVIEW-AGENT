@@ -19,6 +19,7 @@ import { createClient } from '@/utils/supabase/server';
 import { getAuthenticatedUser } from '@/lib/auth/serverAuth';
 import { practiceDb } from '@/lib/db/nodeDb';
 import { generatePrismJSON } from '@/lib/ai/claude';
+import { INTERVIEW_QUESTION_BANK } from '@/lib/interview/questionBank';
 
 export interface MetricEvaluation {
   score: number;
@@ -93,23 +94,18 @@ export async function POST(req: Request) {
       const prevs = practiceDb.getUserInterviewSessions(userId);
       previousSessions = prevs.map((p: any) => ({
         created_at: p.createdAt || p.completedAt || new Date().toISOString(),
-        overall_score: p.overallScore || 70,
+        overall_score: p.overallScore ?? 0,
         target_role: p.targetRole,
       }));
     } catch {}
 
     // 2. Build complete transcript
     const turns = clientTranscript || [];
-    const formattedTranscript = turns
-      .map((t) => `${t.role === 'ai' ? 'Interviewer' : 'Candidate'}: ${t.text}`)
-      .join('\n\n');
-
-    // Extract questions and student answers
-    const questionTurns: Array<{ qText: string; aText: string; category: string; qId: string }> = [];
+    const clientQuestionTurns: Array<{ qText: string; aText: string; category: string; qId: string }> = [];
     for (let i = 0; i < turns.length; i++) {
       if (turns[i].role === 'ai') {
         const nextUserTurn = turns.slice(i + 1).find((t) => t.role === 'user');
-        questionTurns.push({
+        clientQuestionTurns.push({
           qId: turns[i].questionId || `q-${i}`,
           qText: turns[i].text,
           category: turns[i].category || 'Technical',
@@ -117,6 +113,42 @@ export async function POST(req: Request) {
         });
       }
     }
+    const storedQuestionTurns = dbTurns
+      .filter((turn: any) => typeof turn.studentAnswer === 'string' && turn.studentAnswer.trim())
+      .map((turn: any) => ({
+        qId: turn.id || `db-${turn.turnIndex}`,
+        qText: turn.questionText,
+        category: turn.category || 'Technical',
+        aText: turn.studentAnswer,
+      }));
+    const questionTurns = storedQuestionTurns.length > 0 ? storedQuestionTurns : clientQuestionTurns;
+    const formattedTranscript = questionTurns
+      .map((turn) => `Interviewer: ${turn.qText}\nCandidate: ${turn.aText}`)
+      .join('\n\n');
+    const turnsWithEval = dbTurns.filter((turn: any) => turn.evaluation && typeof turn.evaluation.overallScore === 'number');
+    const hasEvaluations = turnsWithEval.length > 0;
+    const questionGrounding = questionTurns.map((turn, index) => {
+      const evaluatedTurn = turnsWithEval.find((item: any) => item.turnIndex === index || item.questionText === turn.qText);
+      const bankQuestion = INTERVIEW_QUESTION_BANK.find((item) => item.questionText === turn.qText);
+      const evidence = Array.isArray(evaluatedTurn?.evaluation?.knowledgeEvidence)
+        ? evaluatedTurn.evaluation.knowledgeEvidence
+        : [];
+      return {
+        questionId: turn.qId,
+        questionText: turn.qText,
+        bankModelAnswer: bankQuestion?.modelAnswer || '',
+        knowledgeEvidence: evidence,
+      };
+    });
+    const verifiedReferenceMaterial = questionGrounding.map((item) => {
+      const bankReference = item.bankModelAnswer
+        ? `Curated model answer for ${item.questionId}: ${item.bankModelAnswer}`
+        : '';
+      const retrievedReferences = item.knowledgeEvidence.map((source: any) =>
+        `[${source.documentTitle || 'Retrieved source'}${source.sourceUrl ? ` | ${source.sourceUrl}` : ''}] ${String(source.content || '').slice(0, 1200)}`
+      ).join('\n');
+      return [item.questionText, bankReference, retrievedReferences].filter(Boolean).join('\n');
+    }).join('\n\n');
 
     // 3. AI Evaluation Prompt with strict 4-metric schema and per-question model answers
     const evalPrompt = `
@@ -124,6 +156,9 @@ You are the PRISM Senior Placement Assessment Lead evaluating a mock interview f
 
 TRANSCRIPT:
 ${formattedTranscript || 'No student turns recorded.'}
+
+VERIFIED ANSWER REFERENCES (use only for the matching question; if none are supplied, state that no verified model answer is available):
+${verifiedReferenceMaterial || 'No curated model answers or retrieved knowledge evidence were saved.'}
 
 TASK:
 1. Evaluate candidate objectively on exactly 4 metrics (0-100 score, evidence quote from transcript, actionable improvement tip):
@@ -134,74 +169,83 @@ TASK:
 2. For each question asked, produce:
    - Score (0-100)
    - Diagnostic feedback (strengths & misses in student's answer)
-   - "modelAnswer": an ideal, exemplary answer (under 120 words) for that question and role. Do not invent facts for the candidate; demonstrate textbook structure and technical depth. Marked as "AI-suggested example".
+   - "modelAnswer": an answer under 120 words grounded only in that question's verified references above. Do not add unsupported facts. If no reference exists, write "No verified model answer is available for this question."
 3. Identify top 3 strong areas, top 3 weak areas, and 3 high-impact practice recommendations.
 
 Return ONLY valid JSON matching this schema:
 {
-  "overallScore": 75,
+  "overallScore": 0,
   "communication": {
-    "score": 78,
-    "evidence": "Candidate explained their approach clearly without drifting into tangential topics.",
-    "howToImprove": "Eliminate filler phrases like 'basically' when beginning technical explanations."
+    "score": 0,
+    "evidence": "Exact quote from the stored candidate transcript.",
+    "howToImprove": "Specific improvement based on the candidate's actual answer."
   },
   "technicalAccuracy": {
-    "score": 72,
-    "evidence": "Correctly identified B-tree indexing complexity as O(log N) but hesitated on write amplification.",
-    "howToImprove": "Review disk I/O implications and WAL buffering for relational databases."
+    "score": 0,
+    "evidence": "Exact technical claim from the stored candidate transcript.",
+    "howToImprove": "Correct or clarify a specific technical point from the answer."
   },
   "structure": {
-    "score": 76,
-    "evidence": "Organized answer from core principle to concrete implementation tradeoff.",
-    "howToImprove": "State assumptions explicitly before diving into architectural choices."
+    "score": 0,
+    "evidence": "Observed answer organization, or state that no answer was recorded.",
+    "howToImprove": "One concrete structural improvement."
   },
   "estimatedConfidence": {
-    "score": 74,
-    "evidence": "Paced delivery with minimal mid-sentence backtracking; firm concluding remarks.",
-    "howToImprove": "Maintain steady tempo when addressing unexpected follow-up edge cases."
+    "score": 0,
+    "evidence": "Observable delivery cue from saved audio/transcription data, or state that it was unavailable.",
+    "howToImprove": "Specific delivery suggestion supported by observed data."
   },
-  "strongAreas": ["Data Structures", "Clear Articulation", "Analytical Reasoning"],
-  "weakAreas": ["Distributed Systems Scaling", "Database Index Internals"],
-  "recommendations": [
-    "Practice B-tree and LSM-tree trade-offs in the Practice Hub.",
-    "Do 2 timed technical mock rounds under 15-minute constraints."
-  ],
+  "strongAreas": [],
+  "weakAreas": [],
+  "recommendations": [],
   "questionEvaluations": [
     {
-      "questionId": "q-0",
-      "questionText": "Question text here",
-      "studentAnswer": "Candidate answer here",
+      "questionId": "Question id from transcript.",
+      "questionText": "Question text from transcript.",
+      "studentAnswer": "Candidate answer from transcript.",
       "category": "Technical",
-      "score": 75,
-      "feedback": "Specific feedback on student response",
-      "modelAnswer": "An exemplary response illustrating optimal depth and structure."
+      "score": 0,
+      "feedback": "Specific feedback grounded in the saved candidate answer.",
+      "modelAnswer": "No verified model answer is available for this question."
     }
   ]
 }
 `;
 
-    const turnsWithEval = dbTurns.filter((t: any) => t.evaluation && typeof t.evaluation.overallScore === 'number');
-    const hasEvaluations = turnsWithEval.length > 0;
-
     const baseTech = hasEvaluations
       ? Math.round(turnsWithEval.reduce((sum: number, t: any) => sum + (t.evaluation.technicalAccuracy ?? 70), 0) / turnsWithEval.length)
-      : 70;
+      : 0;
     const baseComm = hasEvaluations
       ? Math.round(turnsWithEval.reduce((sum: number, t: any) => sum + (t.evaluation.communicationClarity ?? 72), 0) / turnsWithEval.length)
-      : 72;
+      : 0;
     const baseStruct = hasEvaluations
       ? Math.round(turnsWithEval.reduce((sum: number, t: any) => sum + (t.evaluation.answerStructure ?? 70), 0) / turnsWithEval.length)
-      : 70;
-    const baseConfidence = hasEvaluations
-      ? Math.round(turnsWithEval.reduce((sum: number, t: any) => sum + (t.evaluation.problemSolving ?? 70), 0) / turnsWithEval.length)
-      : 70;
+      : 0;
+    const baseConfidence = 0;
     const baseOverall = hasEvaluations
       ? Math.round(turnsWithEval.reduce((sum: number, t: any) => sum + (t.evaluation.overallScore ?? 70), 0) / turnsWithEval.length)
-      : (questionTurns.length > 0 ? 70 : 50);
+      : 0;
 
-    const firstEvidence = turnsWithEval.find((t: any) => t.evaluation?.evidenceQuote)?.evaluation?.evidenceQuote || 'Candidate answered questions in a comprehensible manner.';
-    const firstImprovement = turnsWithEval.find((t: any) => t.evaluation?.constructiveImprovement)?.evaluation?.constructiveImprovement || 'Deepen knowledge of underlying mechanics and edge-case behaviors.';
+    const firstEvidence = turnsWithEval.find((t: any) => t.evaluation?.evidenceQuote)?.evaluation?.evidenceQuote
+      || (questionTurns.length > 0 ? 'No stored evidence-based evaluation was available.' : 'No candidate answers were recorded.');
+    const firstImprovement = turnsWithEval.find((t: any) => t.evaluation?.feedbackImprovement || t.evaluation?.constructiveImprovement)?.evaluation?.feedbackImprovement
+      || turnsWithEval.find((t: any) => t.evaluation?.constructiveImprovement)?.evaluation?.constructiveImprovement
+      || 'Complete an evaluated interview turn to receive targeted improvement guidance.';
     const accumulatedTips = Array.from(new Set(turnsWithEval.flatMap((t: any) => t.evaluation?.actionableSuggestions || []))).slice(0, 3);
+    const strongAreas = hasEvaluations
+      ? [
+          baseTech >= 70 ? 'Technical Accuracy' : '',
+          baseComm >= 70 ? 'Communication' : '',
+          baseStruct >= 70 ? 'Answer Structure' : '',
+        ].filter(Boolean)
+      : [];
+    const weakAreas = hasEvaluations
+      ? [
+          baseTech < 60 ? 'Technical Accuracy' : '',
+          baseComm < 60 ? 'Communication' : '',
+          baseStruct < 60 ? 'Answer Structure' : '',
+        ].filter(Boolean)
+      : [];
 
     const fallbackReport: PrismFinalReport = {
       overallScore: baseOverall,
@@ -217,30 +261,43 @@ Return ONLY valid JSON matching this schema:
       },
       structure: {
         score: baseStruct,
-        evidence: 'Followed a sequential progression from problem to solution.',
+        evidence: firstEvidence,
         howToImprove: 'Use the STAR technique for behavioral answers and state complexity upfront.',
       },
       estimatedConfidence: {
         score: baseConfidence,
-        evidence: 'Observable steady pace with moderate pauses between questions.',
-        howToImprove: 'Reduce hesitation pauses when formulating system design trade-offs.',
+        evidence: 'Not estimated: stored interview data does not include timing or vocal-delivery signals.',
+        howToImprove: 'Save response timing and speech-delivery signals to support a confidence estimate.',
       },
-      strongAreas: ['Core Concepts', 'Clear Communication'],
-      weakAreas: ['Edge-case Analysis', 'Quantitative Trade-offs'],
-      recommendations: accumulatedTips.length > 0 ? accumulatedTips : [
+      strongAreas,
+      weakAreas,
+      recommendations: accumulatedTips.length > 0 ? accumulatedTips : hasEvaluations ? [
         'Review core fundamentals in the Practice Hub before your next session.',
         'Practice aloud to build fluent phrasing under countdown pressure.',
-      ],
+      ] : ['Complete an interview session to receive personalized recommendations.'],
       questionEvaluations: questionTurns.map((qt, idx) => {
         const matchingDbTurn = turnsWithEval.find((t: any) => t.turnIndex === idx || t.questionText === qt.qText);
+        const bankModelAnswer = INTERVIEW_QUESTION_BANK.find((item) => item.questionText === qt.qText)?.modelAnswer;
+        const knowledgeEvidence = Array.isArray(matchingDbTurn?.evaluation?.knowledgeEvidence)
+          ? matchingDbTurn.evaluation.knowledgeEvidence
+          : [];
+        const referenceAnswer = knowledgeEvidence.length > 0
+          ? knowledgeEvidence.map((source: any) => `${source.documentTitle || 'Retrieved source'}: ${String(source.content || '').slice(0, 1000)}`).join('\n\n')
+          : '';
         return {
           questionId: qt.qId,
           questionText: qt.qText,
           studentAnswer: qt.aText,
           category: qt.category,
-          score: matchingDbTurn ? matchingDbTurn.evaluation.overallScore : baseOverall,
-          feedback: matchingDbTurn?.evaluation?.constructiveImprovement || 'Good fundamental attempt. Could be reinforced with concrete performance metrics.',
-          modelAnswer: `For ${sessionRole}, an ideal answer articulates the core principle, specifies concrete trade-offs, and validates runtime efficiency with O(N) or architectural boundaries.`,
+          score: matchingDbTurn ? matchingDbTurn.evaluation.overallScore : 0,
+          feedback: matchingDbTurn?.evaluation?.feedbackImprovement
+            || matchingDbTurn?.evaluation?.constructiveImprovement
+            || matchingDbTurn?.evaluation?.feedbackGood
+            || 'No stored evaluation was available for this answer.',
+          modelAnswer: bankModelAnswer
+            || (referenceAnswer
+              ? `Source-grounded reference (not a complete model answer):\n${referenceAnswer}`
+              : 'No verified model answer is available for this question.'),
         };
       }),
       totalTurns: questionTurns.length,
@@ -248,24 +305,34 @@ Return ONLY valid JSON matching this schema:
     };
 
     let evaluationResult = fallbackReport;
-    try {
-      const aiGenerated = await generatePrismJSON<PrismFinalReport>({
-        systemPrompt: 'You are the PRISM Senior Technical Interview Evaluator. Evaluate strictly with evidence-based scoring and per-question model answers.',
-        userPrompt: evalPrompt,
-      });
+    if (questionTurns.length > 0) {
+      try {
+        const aiGenerated = await generatePrismJSON<PrismFinalReport>({
+          systemPrompt: 'You are the PRISM Senior Technical Interview Evaluator. Evaluate strictly with evidence-based scoring and per-question model answers.',
+          userPrompt: evalPrompt,
+        });
 
-      if (aiGenerated && typeof aiGenerated.overallScore === 'number') {
-        evaluationResult = {
-          ...aiGenerated,
-          totalTurns: questionTurns.length,
-          completedAt: new Date().toISOString(),
-          questionEvaluations: (aiGenerated.questionEvaluations && aiGenerated.questionEvaluations.length > 0)
-            ? aiGenerated.questionEvaluations
-            : fallbackReport.questionEvaluations,
-        };
+        if (aiGenerated && typeof aiGenerated.overallScore === 'number') {
+          const generatedQuestions = aiGenerated.questionEvaluations || [];
+          evaluationResult = {
+            ...aiGenerated,
+            totalTurns: questionTurns.length,
+            completedAt: new Date().toISOString(),
+            questionEvaluations: fallbackReport.questionEvaluations.map((fallbackQuestion) => {
+              const generatedQuestion = generatedQuestions.find((item) =>
+                item.questionId === fallbackQuestion.questionId || item.questionText === fallbackQuestion.questionText
+              );
+              return {
+                ...fallbackQuestion,
+                score: generatedQuestion?.score ?? fallbackQuestion.score,
+                feedback: generatedQuestion?.feedback || fallbackQuestion.feedback,
+              };
+            }),
+          };
+        }
+      } catch (err) {
+        console.warn('[Interview Finish API] AI evaluation fallback triggered:', err);
       }
-    } catch (err) {
-      console.warn('[Interview Finish API] AI evaluation fallback triggered:', err);
     }
 
     // 4. Compute Historical Comparison

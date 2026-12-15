@@ -1,4 +1,4 @@
--- Modules 2, 3, 4, 6, 7: Student Q&A Learning DB, Contextual Memory, Feedback, and Fine-Tuning Dataset Pipeline
+-- Migration 20261209000300: Student Q&A, contextual memory, and feedback pipeline
 -- Safely creates new tables without duplicating existing interview_sessions, knowledge_documents, or knowledge_chunks.
 
 CREATE TABLE IF NOT EXISTS public.student_questions (

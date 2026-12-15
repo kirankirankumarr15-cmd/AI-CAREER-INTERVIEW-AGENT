@@ -1,15 +1,14 @@
--- Phase 3: store evaluations in your EXISTING answers table (no new tables).
--- Replace public.interview_answers with your real table name (same as DB.answers in lib/evaluation/config.ts).
+-- Migration 20261125000100: Store evaluation results on existing interview question rows.
 
-alter table public.interview_answers
+alter table public.interview_questions
   add column if not exists evaluation          jsonb,
   add column if not exists evaluation_score    numeric(3,1) check (evaluation_score between 0 and 10),
   add column if not exists topics_to_improve   text[],
   add column if not exists evaluation_version  text,
   add column if not exists evaluated_at        timestamptz;
 
--- RLS: if the table already has owner-based policies (user_id = auth.uid()), the new columns inherit them.
--- Check with:  select policyname, cmd, qual from pg_policies where tablename = 'interview_answers';
+-- RLS: the existing owner-based policies protect these evaluation columns.
+-- Check with:  select policyname, cmd, qual from pg_policies where tablename = 'interview_questions';
 -- If RLS is NOT enabled yet:
 -- alter table public.interview_answers enable row level security;
 
@@ -40,9 +39,9 @@ begin
 end;
 $$;
 
-drop trigger if exists protect_evaluation_columns on public.interview_answers;
+drop trigger if exists protect_evaluation_columns on public.interview_questions;
 create trigger protect_evaluation_columns
-  before insert or update on public.interview_answers
+  before insert or update on public.interview_questions
   for each row execute function public.protect_evaluation_columns();
 
 -- Optional, only if your questions table has no topic column yet:

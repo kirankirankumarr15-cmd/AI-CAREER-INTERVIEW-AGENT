@@ -1,8 +1,25 @@
-import { describe, it, expect } from 'vitest';
-import { evaluateAnswerIntelligently, computeAdaptiveNextQuestion } from '@/lib/ai/interview-intelligence';
+import { describe, it, expect, vi } from 'vitest';
+import { evaluateAnswerIntelligently, computeAdaptiveNextQuestion, readPartialJsonStringField } from '@/lib/ai/interview-intelligence';
 import { getQuestionsForTrack } from '@/lib/interview/questionBank';
 
+vi.mock('@/lib/ai/gemini', () => ({
+  generateText: vi.fn().mockRejectedValue(new Error('Gemini disabled in unit tests')),
+}));
+
 describe('PRISM Interview Intelligence & Adaptive Engine', () => {
+  it('extracts complete and partial question strings from streamed JSON safely', () => {
+    expect(readPartialJsonStringField('{"next_question":"What did you build?', 'next_question')).toEqual({
+      found: true,
+      value: 'What did you build?',
+      complete: false,
+    });
+    expect(readPartialJsonStringField('{"next_question":"What is a \\"cache\\"?"}', 'next_question')).toEqual({
+      found: true,
+      value: 'What is a "cache"?',
+      complete: true,
+    });
+  });
+
   it('successfully retrieves targeted questions from the Question Bank', () => {
     const googleQuestions = getQuestionsForTrack('Software Developer (SDE)', 'Technical', 'Intermediate', 'Google');
     expect(googleQuestions.length).toBeGreaterThan(0);
@@ -112,5 +129,25 @@ describe('PRISM Interview Intelligence & Adaptive Engine', () => {
 
     expect(evaluation.relevance).toBeLessThanOrEqual(40);
     expect(evaluation.overallScore).toBeLessThan(50);
+  });
+
+  it('accepts equivalent technical explanations and marks an incomplete answer as partial', async () => {
+    const evaluation = await evaluateAnswerIntelligently({
+      questionText: 'Explain atomicity and durability during a database crash.',
+      category: 'Databases',
+      studentAnswer: 'A transaction is all-or-nothing: either the changes commit together or none do. The transaction log is flushed to disk first, so committed updates survive a crash.',
+      difficulty: 'Intermediate',
+      targetRole: 'Software Developer (SDE)',
+      expectedConcepts: ['Atomicity', 'Durability', 'Write-Ahead Logging (WAL)', 'Consistency'],
+    });
+
+    expect(evaluation.conceptsIdentified).toEqual(expect.arrayContaining([
+      'Atomicity',
+      'Durability',
+      'Write-Ahead Logging (WAL)',
+    ]));
+    expect(evaluation.conceptsMissed).toContain('Consistency');
+    expect(evaluation.assessment).toBe('partially_correct');
+    expect(evaluation.evaluationMethod).toBe('rubric_fallback');
   });
 });
