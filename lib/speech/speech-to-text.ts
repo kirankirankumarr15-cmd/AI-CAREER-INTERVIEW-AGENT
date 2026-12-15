@@ -75,6 +75,7 @@ export class SpeechToTextEngine {
   private onModeChangeCallback: ((mode: STTMode, notice?: string) => void) | null = null;
 
   private finalTranscript = '';
+  private sessionFinalTranscript = '';
   private interimTranscript = '';
   private shouldRestart = false;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
@@ -126,23 +127,27 @@ export class SpeechToTextEngine {
     };
 
     rec.onresult = (event: SpeechRecognitionEvent) => {
+      let sessionFinal = '';
       let interim = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
+      for (let i = 0; i < event.results.length; i++) {
         const res = event.results[i];
-        const t = res[0]?.transcript || '';
+        const t = (res[0]?.transcript || '').trim();
+        if (!t) continue;
         if (res.isFinal) {
-          this.finalTranscript = (this.finalTranscript + ' ' + t).replace(/\s+/g, ' ').trim() + ' ';
+          sessionFinal += (sessionFinal ? ' ' : '') + t;
         } else {
-          interim += t;
+          interim += (interim ? ' ' : '') + t;
         }
       }
+      this.sessionFinalTranscript = sessionFinal;
       this.interimTranscript = interim;
-      const combined = (this.finalTranscript + ' ' + this.interimTranscript).replace(/\s+/g, ' ').trim();
+      const fullFinal = [this.finalTranscript.trim(), sessionFinal].filter(Boolean).join(' ').trim();
+      const combined = [fullFinal, interim].filter(Boolean).join(' ').trim();
 
       this.onResultCallback?.(combined, {
         isFinal: interim.length === 0,
-        finalText: this.finalTranscript.trim(),
-        interimText: this.interimTranscript.trim(),
+        finalText: fullFinal,
+        interimText: interim,
       });
 
       this.resetSilenceTimer();
@@ -172,6 +177,10 @@ export class SpeechToTextEngine {
     };
 
     rec.onend = () => {
+      if (this.sessionFinalTranscript) {
+        this.finalTranscript = [this.finalTranscript.trim(), this.sessionFinalTranscript].filter(Boolean).join(' ').trim();
+        this.sessionFinalTranscript = '';
+      }
       if (this.shouldRestart && this.mode === 'webspeech') {
         if (this.restartTimer) clearTimeout(this.restartTimer);
         this.restartTimer = setTimeout(() => {
@@ -305,19 +314,28 @@ export class SpeechToTextEngine {
     if (this.isTranscribing) return this.getFinalTranscript();
     this.isTranscribing = true;
     try {
-      const text = await this.transcribeRecordedChunks();
-      if (text) {
-        this.finalTranscript = (this.finalTranscript + ' ' + text).replace(/\s+/g, ' ').trim() + ' ';
-        this.interimTranscript = '';
-        const combined = this.finalTranscript.trim();
-        this.onResultCallback?.(combined, {
-          isFinal: true,
-          finalText: combined,
-          interimText: '',
-        });
-        if (triggerSilenceCallback) {
-          this.onSilenceCallback?.(combined);
+      try {
+        const text = await this.transcribeRecordedChunks();
+        if (text) {
+          this.finalTranscript = (this.finalTranscript + ' ' + text).replace(/\s+/g, ' ').trim() + ' ';
+          this.interimTranscript = '';
+          const combined = this.finalTranscript.trim();
+          this.onResultCallback?.(combined, {
+            isFinal: true,
+            finalText: combined,
+            interimText: '',
+          });
+          if (triggerSilenceCallback) {
+            this.onSilenceCallback?.(combined);
+          }
         }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Audio transcription failed.';
+        this.onErrorCallback?.(
+          message.includes('Audio transcription failed')
+            ? 'Voice transcription was unavailable. Please type or retry your answer.'
+            : message
+        );
       }
       return this.finalTranscript.trim();
     } finally {
@@ -428,6 +446,7 @@ export class SpeechToTextEngine {
     this.onModeChangeCallback = opts.onModeChange || null;
     this.silenceMs = opts.silenceMs || 0;
     this.finalTranscript = '';
+    this.sessionFinalTranscript = '';
     this.interimTranscript = '';
     this.shouldRestart = true;
 

@@ -27,10 +27,10 @@ export async function POST(req: Request) {
       : 'audio/webm';
 
     const models = [
-      process.env.GEMINI_MODEL,
+      process.env.GEMINI_MODEL && process.env.GEMINI_MODEL !== 'gemini-3.8-flash' ? process.env.GEMINI_MODEL : 'gemini-3.5-flash',
       'gemini-3.5-flash',
-      'gemini-flash-latest',
       'gemini-2.5-flash',
+      'gemini-flash-latest',
     ].filter((v, i, a): v is string => !!v && a.indexOf(v) === i);
 
     const payload = {

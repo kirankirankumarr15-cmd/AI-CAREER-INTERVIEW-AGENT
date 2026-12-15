@@ -14,6 +14,8 @@ export class TextToSpeechEngine {
   private resumeInterval: ReturnType<typeof setInterval> | null = null;
   private speakTimeout: ReturnType<typeof setTimeout> | null = null;
   private noStartTimeout: ReturnType<typeof setTimeout> | null = null;
+  private activeAudio: HTMLAudioElement | null = null;
+  private activeAudioUrl: string | null = null;
   /** Bumped on every new speak() and stop() so a cancelled utterance cannot start the microphone. */
   private generation = 0;
 
@@ -43,8 +45,91 @@ export class TextToSpeechEngine {
   }
 
   public speak(text: string, onStart?: () => void, onEnd?: () => void, opts: TTSOptions = {}) {
-    const gen = ++this.generation;
+    this.stop();
+    const gen = this.generation;
 
+    const cleanText = (text || '').trim();
+    if (!cleanText) {
+      onEnd?.();
+      return;
+    }
+
+    void this.speakWithElevenLabsOrFallback(cleanText, gen, onStart, onEnd, opts);
+  }
+
+  private async speakWithElevenLabsOrFallback(
+    cleanText: string,
+    gen: number,
+    onStart?: () => void,
+    onEnd?: () => void,
+    opts: TTSOptions = {}
+  ) {
+    if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
+      const ctrl = new AbortController();
+      const fetchTimer = setTimeout(() => ctrl.abort(), 4500);
+      try {
+        const res = await fetch('/api/speech/speak', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: cleanText }),
+          signal: ctrl.signal,
+        });
+        clearTimeout(fetchTimer);
+
+        if (gen !== this.generation) return;
+        if (res.ok) {
+          const blob = await res.blob();
+          if (gen !== this.generation) return;
+          const url = URL.createObjectURL(blob);
+          const audio = new Audio(url);
+          this.activeAudio = audio;
+          this.activeAudioUrl = url;
+
+          const cleanupAudio = () => {
+            if (this.activeAudio === audio) this.activeAudio = null;
+            if (this.activeAudioUrl === url) {
+              URL.revokeObjectURL(url);
+              this.activeAudioUrl = null;
+            }
+          };
+
+          audio.onplay = () => {
+            if (gen !== this.generation) return;
+            this.isSpeaking = true;
+            onStart?.();
+          };
+          audio.onended = () => {
+            cleanupAudio();
+            if (gen !== this.generation) return;
+            this.isSpeaking = false;
+            onEnd?.();
+          };
+          audio.onerror = () => {
+            cleanupAudio();
+            if (gen !== this.generation) return;
+            this.isSpeaking = false;
+            this.speakWithBrowserSynth(cleanText, gen, onStart, onEnd, opts);
+          };
+
+          await audio.play();
+          return;
+        }
+      } catch {
+        clearTimeout(fetchTimer);
+        if (gen !== this.generation) return;
+      }
+    }
+
+    this.speakWithBrowserSynth(cleanText, gen, onStart, onEnd, opts);
+  }
+
+  private speakWithBrowserSynth(
+    cleanText: string,
+    gen: number,
+    onStart?: () => void,
+    onEnd?: () => void,
+    opts: TTSOptions = {}
+  ) {
     if (!this.synth) {
       onStart?.();
       setTimeout(() => {
@@ -58,12 +143,6 @@ export class TextToSpeechEngine {
 
     if (this.synth.paused) {
       try { this.synth.resume(); } catch {}
-    }
-
-    const cleanText = (text || '').trim();
-    if (!cleanText) {
-      onEnd?.();
-      return;
     }
 
     const utterance = new SpeechSynthesisUtterance(cleanText);
@@ -194,6 +273,17 @@ export class TextToSpeechEngine {
   public stop() {
     this.generation += 1;
     this.clearTimers();
+    if (this.activeAudio) {
+      try {
+        this.activeAudio.pause();
+        this.activeAudio.currentTime = 0;
+      } catch {}
+      this.activeAudio = null;
+    }
+    if (this.activeAudioUrl) {
+      try { URL.revokeObjectURL(this.activeAudioUrl); } catch {}
+      this.activeAudioUrl = null;
+    }
     if (this.synth) {
       try { this.synth.cancel(); } catch { /* already idle */ }
     }

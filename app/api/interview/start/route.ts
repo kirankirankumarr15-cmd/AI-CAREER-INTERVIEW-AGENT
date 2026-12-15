@@ -91,14 +91,12 @@ export async function POST(req: Request) {
         filters: { jobRole: targetRole, company: companyName || undefined },
         matchCount: 4,
         minSimilarity: 0.4,
+        fallbackToUnfiltered: true,
+        cacheQueryEmbedding: true,
+        timeoutMs: 1800,
       });
       knowledgeSources = rag.results || [];
       knowledgeContext = buildKnowledgeContext(knowledgeSources);
-      if (!knowledgeContext) {
-        const rag2 = await retrieveKnowledge({ query: ragQuery, matchCount: 4, minSimilarity: 0.4 });
-        knowledgeSources = rag2.results || [];
-        knowledgeContext = buildKnowledgeContext(knowledgeSources);
-      }
     } catch (ragErr) {
       console.warn('[InterviewStart] RAG retrieval warning:', ragErr);
     }

@@ -22,11 +22,12 @@ import { z } from 'zod';
 import { createClient } from '@/utils/supabase/server';
 import { getAuthenticatedUser } from '@/lib/auth/serverAuth';
 import { practiceDb } from '@/lib/db/nodeDb';
-import { evaluateAnswerIntelligently, computeAdaptiveNextQuestion } from '@/lib/ai/interview-intelligence';
+import { evaluateAnswerIntelligently, computeAdaptiveNextQuestion, buildContextualFollowUp } from '@/lib/ai/interview-intelligence';
 import { decideAdaptiveDifficulty, getTopicPerformanceSummary, normalizeTopic } from '@/lib/ai/adaptive-engine';
 import { buildKnowledgeContext, retrieveKnowledge } from '@/lib/rag/knowledgeBase';
 import { learningStore } from '@/lib/ai/learningStore';
 import { getStudentLongTermMemory } from '@/lib/ai/studentMemory';
+import { getQuestionsForTrack } from '@/lib/interview/questionBank';
 
 const TurnSchema = z.object({
   sessionId: z.string().min(1),
@@ -68,7 +69,60 @@ const TurnSchema = z.object({
 });
 
 export async function POST(req: Request) {
+  if (!req.headers.get('accept')?.includes('application/x-ndjson')) {
+    return handleInterviewTurn(req);
+  }
+
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const emit = (event: Record<string, unknown>) => {
+        try {
+          controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+        } catch {
+          // The client may have disconnected while generation was in progress.
+        }
+      };
+
+      void handleInterviewTurn(req.clone(), (text, replace) => emit({ type: replace ? 'replace' : 'delta', text }))
+        .then(async (response) => {
+          const payload = await response.json().catch(() => ({ error: 'Invalid interview response.' }));
+          emit({
+            type: response.ok ? 'result' : 'error',
+            status: response.status,
+            payload,
+          });
+        })
+        .catch((error) => {
+          emit({
+            type: 'error',
+            status: 500,
+            payload: { error: error instanceof Error ? error.message : 'Interview turn failed.' },
+          });
+        })
+        .finally(() => {
+          try {
+            controller.close();
+          } catch {
+            // The client may have disconnected before the response completed.
+          }
+        });
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'X-Accel-Buffering': 'no',
+    },
+  });
+}
+
+async function handleInterviewTurn(req: Request, onSpeechDelta?: (delta: string, replace?: boolean) => void): Promise<Response> {
   const startMs = Date.now();
+  let timeToFirstTokenMs: number | null = null;
+  let timeToFirstQuestionMs: number | null = null;
 
   try {
     const body = await req.json();
@@ -113,11 +167,22 @@ export async function POST(req: Request) {
       }
     } catch {}
 
+    if (onSpeechDelta) {
+      const preview = turnIndex + 1 >= totalTurns
+        ? {
+            acknowledgment: 'Thank you for walking me through that.',
+            nextQuestion: 'That concludes our interview. I am compiling your placement assessment now.',
+          }
+        : buildContextualFollowUp(studentAnswer);
+      onSpeechDelta(`${preview.acknowledgment} ${preview.nextQuestion}`, true);
+      timeToFirstQuestionMs = Date.now() - startMs;
+    }
+
     // 1. Load memory & past turns from SQLite / Supabase
     let topicsAsked: string[] = [lastQuestionCategory];
     let questionsAsked: string[] = [lastQuestion];
-    let weakAreasDetected: string[] = [];
-    let strongAreasDetected: string[] = [];
+    const weakAreasDetected: string[] = [];
+    const strongAreasDetected: string[] = [];
 
     try {
       const pastTurns = practiceDb.getInterviewTurns(sessionId);
@@ -131,6 +196,7 @@ export async function POST(req: Request) {
     const retrievalStartMs = Date.now();
     let knowledgeContext = '';
     let knowledgeSources: any[] = [];
+    let retrievalTimings = { embeddingMs: 0, vectorSearchMs: 0, localSearchMs: 0 };
     try {
       const ragQuery = `${targetRole} ${interviewType} ${lastQuestionCategory} ${lastQuestion} ${companyName || ''}`.trim();
       const rag = await retrieveKnowledge({
@@ -142,30 +208,33 @@ export async function POST(req: Request) {
         },
         matchCount: 4,
         minSimilarity: 0.4,
+        fallbackToUnfiltered: true,
+        timeoutMs: 1800,
       });
       knowledgeSources = rag.results || [];
       knowledgeContext = buildKnowledgeContext(knowledgeSources);
-      // fallback: if strict filters returned nothing, try semantic-only
-      if (!knowledgeContext) {
-        const rag2 = await retrieveKnowledge({ query: ragQuery, matchCount: 4, minSimilarity: 0.4 });
-        knowledgeSources = rag2.results || [];
-        knowledgeContext = buildKnowledgeContext(knowledgeSources);
-      }
+      retrievalTimings = rag.timings || retrievalTimings;
     } catch (ragErr) {
       console.warn('[InterviewTurn] RAG retrieval warning:', ragErr);
     }
     const retrievalLatencyMs = Date.now() - retrievalStartMs;
 
     // 3. Intelligent Multi-Rubric Evaluation (Technical accuracy, Relevance, Communication, Structure, Problem-solving)
-    const llmStartMs = Date.now();
+    const evaluationStartMs = Date.now();
+    const bankQuestion = getQuestionsForTrack(targetRole, interviewType, difficulty, companyName)
+      .find((question) => question.questionText === lastQuestion)
+      || (lastQuestionId ? practiceDb.getInterviewQuestionById(lastQuestionId) : null);
     const evaluation = await evaluateAnswerIntelligently({
       questionText: lastQuestion,
       category: lastQuestionCategory,
       studentAnswer,
       difficulty,
       targetRole,
+      expectedConcepts: bankQuestion?.expectedConcepts,
+      evaluationCriteria: bankQuestion?.evaluationCriteria,
       knowledgeContext,
     });
+    const evaluationLatencyMs = Date.now() - evaluationStartMs;
 
     // 3. Backend-controlled adaptive difficulty decision
     const sessionDifficulty = (sessionRow?.difficulty || difficulty) as 'Beginner' | 'Intermediate' | 'Advanced';
@@ -197,6 +266,7 @@ export async function POST(req: Request) {
     }
 
     // 4. Adaptive Question Progression Engine (uses backend-decided difficulty)
+    const questionGenerationStartMs = Date.now();
     const adaptiveResult = await computeAdaptiveNextQuestion({
       sessionId,
       turnIndex,
@@ -212,8 +282,15 @@ export async function POST(req: Request) {
       evaluation,
       knowledgeContext,
       conversationHistory,
+      onSpeechDelta: onSpeechDelta
+        ? (delta, replace) => {
+            if (!replace && timeToFirstTokenMs === null && delta) timeToFirstTokenMs = Date.now() - startMs;
+            onSpeechDelta(delta, replace);
+          }
+        : undefined,
     });
-    const llmLatencyMs = Date.now() - llmStartMs;
+    const questionGenerationLatencyMs = Date.now() - questionGenerationStartMs;
+    const llmLatencyMs = evaluationLatencyMs + questionGenerationLatencyMs;
 
     // 4. Save current turn to SQLite + conversational memory
     const currentTurnId = `turn_${sessionId}_${turnIndex}`;
@@ -221,7 +298,22 @@ export async function POST(req: Request) {
     const updatedQuestionsAsked = Array.from(new Set([...questionsAsked, adaptiveResult.nextQuestionText].filter(Boolean)));
     const updatedTopicsCovered = Array.from(new Set([...topicsAsked, adaptiveResult.category].filter(Boolean)));
     const nextDialogState = adaptiveResult.isInterviewComplete ? 'COMPLETED' : 'ASKING_QUESTION';
+    const persistedEvaluation = {
+      ...evaluation,
+      feedback: adaptiveResult.feedback,
+      acknowledgment: adaptiveResult.acknowledgment,
+      answerAnalysis: adaptiveResult.answerAnalysis,
+      followUpQuestion: adaptiveResult.nextQuestionText,
+      followUpCategory: adaptiveResult.category,
+      followUpExpectedConcepts: adaptiveResult.expectedConcepts,
+      knowledgeEvidence: knowledgeSources.slice(0, 3).map((source: any) => ({
+        documentTitle: source.documentTitle,
+        sourceUrl: source.sourceUrl,
+        content: String(source.content || '').slice(0, 1200),
+      })),
+    };
 
+    const sqlitePersistenceStartMs = Date.now();
     try {
       practiceDb.saveInterviewTurn({
         id: currentTurnId,
@@ -232,16 +324,17 @@ export async function POST(req: Request) {
         category: lastQuestionCategory,
         studentAnswer,
         answerScore: evaluation.overallScore,
-        evaluation,
+        evaluation: persistedEvaluation,
       });
 
       practiceDb.saveInterviewMessage({
+        id: `interview_message_${sessionId}_${turnIndex}_candidate`,
         sessionId,
         userId,
         speaker: 'user',
         message: studentAnswer,
         questionNumber: turnIndex + 1,
-        metadata: { turnIndex, category: lastQuestionCategory },
+        metadata: { turnIndex, category: lastQuestionCategory, questionText: lastQuestion, evaluation: persistedEvaluation },
       });
 
       // Record next adaptive question if interview continues
@@ -255,12 +348,21 @@ export async function POST(req: Request) {
           category: adaptiveResult.category,
         });
         practiceDb.saveInterviewMessage({
+          id: `interview_message_${sessionId}_${turnIndex}_interviewer`,
           sessionId,
           userId,
           speaker: 'ai',
           message: adaptiveResult.nextQuestionText,
           questionNumber: nextQuestionNumber,
-          metadata: { turnIndex: turnIndex + 1, category: adaptiveResult.category, action: 'ASK_QUESTION' },
+          metadata: {
+            turnIndex: turnIndex + 1,
+            category: adaptiveResult.category,
+            action: 'ASK_QUESTION',
+            acknowledgment: adaptiveResult.acknowledgment,
+            answerAnalysis: adaptiveResult.answerAnalysis,
+            feedback: adaptiveResult.feedback,
+            expectedConcepts: adaptiveResult.expectedConcepts,
+          },
         });
       }
 
@@ -286,6 +388,7 @@ export async function POST(req: Request) {
     } catch (dbErr) {
       console.warn('[InterviewTurn] SQLite turn save warning:', dbErr);
     }
+    const sqlitePersistenceMs = Date.now() - sqlitePersistenceStartMs;
 
     // 5. Calculate cumulative running performance metrics across answered turns
     let allTurns: any[] = [];
@@ -330,6 +433,7 @@ export async function POST(req: Request) {
     else if (commScore < 70) mentorMessage = "Good points. Focus on speaking with steady cadence and fewer pauses.";
 
     // 6. Best effort Supabase sync
+    const supabasePersistenceStartMs = Date.now();
     try {
       const supabase = await createClient();
       await supabase.from('interview_turn_events').insert({
@@ -343,8 +447,10 @@ export async function POST(req: Request) {
           overallScore: evaluation.overallScore,
         },
         latency_ms: Date.now() - startMs,
-      });
+      }).abortSignal(AbortSignal.timeout(1000));
     } catch {}
+    const supabaseEventPersistenceMs = Date.now() - supabasePersistenceStartMs;
+    const databasePersistenceMs = sqlitePersistenceMs + supabaseEventPersistenceMs;
 
     const topicSummary = getTopicPerformanceSummary(userId, sessionId);
     const adaptivePayload = {
@@ -414,7 +520,17 @@ export async function POST(req: Request) {
       conversation,
       performance: {
         retrievalLatencyMs,
+        retrievalEmbeddingMs: retrievalTimings.embeddingMs,
+        vectorSearchMs: retrievalTimings.vectorSearchMs,
+        localSearchMs: retrievalTimings.localSearchMs,
+        evaluationLatencyMs,
+        questionGenerationLatencyMs,
         llmLatencyMs,
+        timeToFirstTokenMs,
+        timeToFirstQuestionMs,
+        sqlitePersistenceMs,
+        supabaseEventPersistenceMs,
+        databasePersistenceMs,
         totalLatencyMs,
         ragChunksReturned: knowledgeSources.length,
       },

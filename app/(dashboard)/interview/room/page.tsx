@@ -168,6 +168,7 @@ export default function InterviewRoomPage() {
   const [micStatusMessage, setMicStatusMessage] = useState<string | null>(null);
   const [lastAcknowledgment, setLastAcknowledgment] = useState<string | null>(null);
   const [lastFeedback, setLastFeedback] = useState<string | null>(null);
+  const [streamedInterviewerDraft, setStreamedInterviewerDraft] = useState('');
   const [failedAnswerDraft, setFailedAnswerDraft] = useState<string | null>(null);
   const [conversationHistory, setConversationHistory] = useState<ConversationEntry[]>([]);
   const [silenceTimer, setSilenceTimer] = useState<ReturnType<typeof setTimeout> | null>(null);
@@ -236,7 +237,10 @@ export default function InterviewRoomPage() {
       {
         silenceMs: 2500,
         onSilence: (finalText) => {
-          if (sttEngine.getMode() === 'recorder' && finalText.trim().split(/\s+/).filter(Boolean).length >= 2) {
+          const words = finalText.trim().split(/\s+/).filter(Boolean).length;
+          if (sttEngine.getMode() === 'recorder' && words >= 4 && !isCompleteRef.current) {
+            void handleSubmitAnswer(finalText);
+          } else if (sttEngine.getMode() === 'recorder' && words >= 2) {
             setMicStatusMessage('Voice captured and transcribed. Review below or click Submit Answer.');
             setFlowState('WAITING_FOR_NEXT_ANSWER');
           }
@@ -638,63 +642,106 @@ export default function InterviewRoomPage() {
     setLiveTranscript('');
 
     const nextTurnIndex = turnIndex + 1;
-    const isLastTurn = nextTurnIndex >= totalTurns;
-
-    if (isLastTurn) {
-      finishInterviewSession(updatedHistory);
-      return;
-    }
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 45000);
-      let res: Response;
-      try {
-        setFlowState('GENERATING_RESPONSE');
-        res = await fetch('/api/interview/turn', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            sessionId: sessionId || 'session-local',
-            turnIndex,
-            totalTurns,
-            studentAnswer: finalAnswer,
-            lastQuestion,
-            lastQuestionCategory,
-            lastQuestionId,
-            interviewType: interviewType === 'Resume-based' ? 'Project' : interviewType,
-            difficulty,
-            mode,
-            targetRole: targetRole || profile.targetRole || 'Software Developer (SDE)',
-            companyName: companyName || undefined,
-            experienceLevel: experienceLevel || 'Fresh Graduate',
-            isFirstTimerMode: false,
-            difficultyPolicy,
-            conversationHistory: updatedHistory.slice(-10),
-            profile: {
-              id: profile.id || 'student-demo',
-              fullName: profile.fullName || 'Student',
-              cgpa: profile.cgpa,
-              college: profile.college || 'PESITM Shivamogga',
-              branch: profile.branch || 'Computer Science & Engineering',
-              targetRole: profile.targetRole,
-            },
-            projects: (projects ?? []).slice(0, 3).map((p) => ({
-              id: p.id,
-              title: p.title,
-              description: p.description,
-              techStack: p.techStack,
-              verificationStatus: p.verificationStatus,
-            })),
-          }),
-        });
-      } finally {
-        clearTimeout(timeoutId);
+      timeoutId = setTimeout(() => controller.abort(), 45000);
+      setFlowState('GENERATING_RESPONSE');
+      setStreamedInterviewerDraft('');
+      const res = await fetch('/api/interview/turn', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/x-ndjson',
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          sessionId: sessionId || 'session-local',
+          turnIndex,
+          totalTurns,
+          studentAnswer: finalAnswer,
+          lastQuestion,
+          lastQuestionCategory,
+          lastQuestionId,
+          interviewType: interviewType === 'Resume-based' ? 'Project' : interviewType,
+          difficulty,
+          mode,
+          targetRole: targetRole || profile.targetRole || 'Software Developer (SDE)',
+          companyName: companyName || undefined,
+          experienceLevel: experienceLevel || 'Fresh Graduate',
+          isFirstTimerMode: false,
+          difficultyPolicy,
+          conversationHistory: updatedHistory.slice(-10),
+          profile: {
+            id: profile.id || 'student-demo',
+            fullName: profile.fullName || 'Student',
+            cgpa: profile.cgpa,
+            college: profile.college || 'PESITM Shivamogga',
+            branch: profile.branch || 'Computer Science & Engineering',
+            targetRole: profile.targetRole,
+          },
+          projects: (projects ?? []).slice(0, 3).map((p) => ({
+            id: p.id,
+            title: p.title,
+            description: p.description,
+            techStack: p.techStack,
+            verificationStatus: p.verificationStatus,
+          })),
+        }),
+      });
+
+      let payload: any;
+      let responseOk = res.ok;
+      if (res.headers.get('content-type')?.includes('application/x-ndjson')) {
+        const reader = res.body?.getReader();
+        if (!reader) throw new Error('The interview response stream is unavailable.');
+        const decoder = new TextDecoder();
+        let buffer = '';
+        const finalEvent: { current: { type: 'result' | 'error'; status: number; payload: any } | null } = {
+          current: null,
+        };
+        const processLine = (line: string) => {
+          if (!line.trim()) return;
+          const parsed: unknown = JSON.parse(line);
+          if (!parsed || typeof parsed !== 'object') return;
+          const event = parsed as Record<string, unknown>;
+          if (event.type === 'replace' && typeof event.text === 'string') {
+            setStreamedInterviewerDraft(event.text);
+          } else if (event.type === 'delta' && typeof event.text === 'string') {
+            setStreamedInterviewerDraft((current) => current + event.text);
+          } else if (
+            (event.type === 'result' || event.type === 'error')
+            && typeof event.status === 'number'
+            && 'payload' in event
+          ) {
+            finalEvent.current = {
+              type: event.type,
+              status: event.status,
+              payload: event.payload,
+            };
+          }
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+          lines.forEach(processLine);
+          if (done) break;
+        }
+        if (buffer.trim()) processLine(buffer);
+        if (!finalEvent.current) throw new Error('The interview response stream ended unexpectedly.');
+        payload = finalEvent.current.payload;
+        responseOk = finalEvent.current.type === 'result' && finalEvent.current.status < 400;
+      } else {
+        payload = await res.json().catch(() => ({}));
       }
 
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
+      if (!responseOk) {
+        const err = payload || {};
+        setStreamedInterviewerDraft('');
         setSessionError(err.error || 'Failed to process response. Your answer is preserved — click Retry or Submit.');
         setFailedAnswerDraft(finalAnswer);
         setTypedAnswer(finalAnswer);
@@ -704,7 +751,8 @@ export default function InterviewRoomPage() {
         return;
       }
 
-      const data = await res.json();
+      const data = payload;
+      setStreamedInterviewerDraft('');
       const next: TurnOutput = data.next;
       const conv = data.conversation || {};
 
@@ -740,12 +788,14 @@ export default function InterviewRoomPage() {
       }
     } catch (err) {
       console.error('[InterviewRoom] Turn error:', err);
+      setStreamedInterviewerDraft('');
       setSessionError('Network error connecting to interview intelligence. Your answer is preserved — please retry.');
       setFailedAnswerDraft(finalAnswer);
       setTypedAnswer(finalAnswer);
       setShowTextInput(true);
       setFlowState('WAITING_FOR_NEXT_ANSWER');
     } finally {
+      if (timeoutId) clearTimeout(timeoutId);
       setProcessing(false);
     }
   };
@@ -782,26 +832,26 @@ export default function InterviewRoomPage() {
   return (
     <div className="fixed inset-0 z-[100] bg-[#070A13] text-slate-200 font-sans flex flex-col overflow-hidden select-none">
       {/* ── TOP HEADER ──────────────────────────────────────────────────────── */}
-      <header className="h-14 border-b border-slate-800/80 bg-[#0B1120]/90 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between shrink-0 z-20">
-        <div className="flex items-center gap-3">
+      <header className="h-14 border-b border-slate-800/80 bg-[#0B1120]/90 backdrop-blur-md px-3 sm:px-5 flex items-center justify-between gap-2 shrink-0 z-20 overflow-hidden">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           {/* Live indicator badge */}
-          <div className="flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-950/60 border border-emerald-500/40 text-emerald-400 text-xs font-semibold">
+          <div className="flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-950/60 border border-emerald-500/40 text-emerald-400 text-xs font-semibold shrink-0">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
             <span className="hidden sm:inline">Interview in Progress</span>
           </div>
 
-          <div className="h-4 w-px bg-slate-800 hidden sm:block" />
+          <div className="h-4 w-px bg-slate-800 hidden sm:block shrink-0" />
 
           {/* Job Role & Type Badges */}
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-bold text-white tracking-tight">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xs font-bold text-white tracking-tight truncate">
               {targetRole || 'Software Developer (SDE)'}
             </span>
-            <span className="hidden md:inline-block px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-950/80 text-blue-300 border border-blue-800/60">
+            <span className="hidden md:inline-block px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-950/80 text-blue-300 border border-blue-800/60 shrink-0">
               {interviewType} Track
             </span>
             {technicalSubject && (
-              <span className="hidden lg:inline-block px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-950/80 text-indigo-300 border border-indigo-800/60">
+              <span className="hidden lg:inline-block px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-950/80 text-indigo-300 border border-indigo-800/60 shrink-0">
                 {technicalSubject}
               </span>
             )}
@@ -809,7 +859,7 @@ export default function InterviewRoomPage() {
         </div>
 
         {/* Right Header: Timer, Voice Mute, End Call, Profile */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           {/* Live countdown timer */}
           <div
             className={`flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs font-mono font-bold transition-all ${
@@ -1159,14 +1209,22 @@ export default function InterviewRoomPage() {
               <div className="text-[11px] font-bold uppercase tracking-wider text-blue-400 flex items-center gap-1.5">
                 <Sparkles className="h-3 w-3" /> PRISM Interviewer Prompt
               </div>
-              {lastAcknowledgment && (
-                <p className="text-xs text-cyan-300/90 italic leading-relaxed">
-                  &ldquo;{lastAcknowledgment}&rdquo;
+              {streamedInterviewerDraft ? (
+                <p className="text-base sm:text-lg font-semibold text-cyan-100 leading-relaxed">
+                  {streamedInterviewerDraft}<span className="ml-1 animate-pulse">▍</span>
                 </p>
+              ) : (
+                <>
+                  {lastAcknowledgment && (
+                    <p className="text-xs text-cyan-300/90 italic leading-relaxed">
+                      &ldquo;{lastAcknowledgment}&rdquo;
+                    </p>
+                  )}
+                  <p className="text-base sm:text-lg font-semibold text-white leading-relaxed">
+                    {lastQuestion || 'Preparing your interview questions...'}
+                  </p>
+                </>
               )}
-              <p className="text-base sm:text-lg font-semibold text-white leading-relaxed">
-                {lastQuestion || 'Preparing your interview questions...'}
-              </p>
               {lastFeedback && (
                 <div className="pt-1.5 border-t border-slate-800/80 text-[11px] text-slate-400">
                   <span className="font-semibold text-amber-300">Coach Tip:</span> {lastFeedback}

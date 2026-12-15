@@ -3,6 +3,8 @@ if (typeof window !== 'undefined') {
   throw new Error('This module cannot be imported from a Client Component. It can only be used on the server.');
 }
 
+import { GoogleGenerativeAI } from '@google/generative-ai';
+
 export type GeminiCode =
   | "NO_KEY"
   | "INVALID_KEY"
@@ -29,6 +31,7 @@ export interface GenerateTextOptions {
   maxOutputTokens?: number;
   model?: string;
   timeoutMs?: number;
+  onToken?: (token: string) => void;
 }
 
 /**
@@ -44,18 +47,21 @@ export async function generateText(
     throw new GeminiError("NO_KEY", 500, "GEMINI_API_KEY is not configured on the server");
   }
 
-  const models = [
+  const models = Array.from(new Set([
     opts.model,
-    process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite",
-    process.env.GEMINI_FALLBACK_MODEL ?? "gemini-3.5-flash",
-    "gemini-flash-latest",
-  ].filter(Boolean) as string[];
+    process.env.GEMINI_MODEL ?? "gemini-3.5-flash",
+    process.env.GEMINI_FALLBACK_MODEL ?? "gemini-3.5-flash-lite",
+  ].filter(Boolean) as string[]));
 
-  const timeoutMs = Number(opts.timeoutMs ?? process.env.GEMINI_TIMEOUT_MS ?? 15000);
+  const configuredTimeoutMs = Number(opts.timeoutMs ?? process.env.GEMINI_TIMEOUT_MS ?? 6500);
+  const timeoutMs = Number.isFinite(configuredTimeoutMs) && configuredTimeoutMs > 0
+    ? configuredTimeoutMs
+    : 6500;
+  const deadline = Date.now() + timeoutMs;
 
   const body = {
-    contents: [{ role: "user", parts: [{ text: prompt }] }],
-    ...(opts.system && { systemInstruction: { parts: [{ text: opts.system }] } }),
+    contents: [{ role: "user" as const, parts: [{ text: prompt }] }],
+    ...(opts.system && { systemInstruction: { role: "system", parts: [{ text: opts.system }] } }),
     generationConfig: {
       temperature: opts.temperature ?? 0.7,
       maxOutputTokens: opts.maxOutputTokens ?? 1024,
@@ -63,15 +69,38 @@ export async function generateText(
   };
 
   let lastError: GeminiError | null = null;
+  let emittedToken = false;
 
   for (const model of models) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-
     for (let attempt = 0; attempt < 2; attempt++) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) break;
+
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      const timer = setTimeout(() => ctrl.abort(), remainingMs);
 
       try {
+        if (opts.onToken) {
+          const generativeModel = new GoogleGenerativeAI(key).getGenerativeModel({ model });
+          const result = await generativeModel.generateContentStream(body, {
+            timeout: remainingMs,
+            signal: ctrl.signal,
+          });
+          let streamedText = '';
+          for await (const chunk of result.stream) {
+            const token = chunk.text();
+            if (token) {
+              emittedToken = true;
+              streamedText += token;
+              opts.onToken(token);
+            }
+          }
+          const text = streamedText.trim() || (await result.response).text().trim();
+          if (text) return text;
+          throw new GeminiError("BAD_RESPONSE", 502, "Gemini returned no text");
+        }
+
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
         const res = await fetch(url, {
           method: "POST",
           headers: {
@@ -105,8 +134,8 @@ export async function generateText(
           throw new GeminiError("INVALID_KEY", 401, "Gemini API key is invalid");
         }
 
-        if ((res.status === 429 || res.status >= 500) && attempt === 0) {
-          await new Promise((r) => setTimeout(r, 1500)); // one retry
+        if ((res.status === 429 || res.status >= 500) && attempt === 0 && deadline - Date.now() > 300) {
+          await new Promise((r) => setTimeout(r, 200));
           continue;
         }
 
@@ -127,11 +156,19 @@ export async function generateText(
           if (e.code === "INVALID_KEY") throw e;
           lastError = e;
         } else if (e?.name === "AbortError") {
-          lastError = new GeminiError("TIMEOUT", 504, `Gemini request timed out after ${timeoutMs}ms on ${model}`);
+          lastError = new GeminiError("TIMEOUT", 504, `Gemini request timed out after ${timeoutMs}ms`);
         } else {
-          lastError = new GeminiError("UPSTREAM", 502, e?.message || "Could not reach Gemini");
+          const status = Number(e?.status || e?.statusCode);
+          lastError = status === 429
+            ? new GeminiError("RATE_LIMIT", 429, "Gemini rate limit reached")
+            : status >= 500
+              ? new GeminiError("UNAVAILABLE", status, "Gemini is temporarily unavailable")
+              : new GeminiError("UPSTREAM", 502, e?.message || "Could not reach Gemini");
         }
-        break;
+        if (emittedToken || deadline - Date.now() <= 300) {
+          throw lastError;
+        }
+        if (attempt === 1) break;
       } finally {
         clearTimeout(timer);
       }
