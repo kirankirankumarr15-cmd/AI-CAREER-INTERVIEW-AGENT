@@ -29,8 +29,36 @@ function fail(reason: AdminContextFailureReason, message: string): AdminContextR
 
 async function buildDevFallback(): Promise<AdminContextResult> {
   const cookieStore = await cookies();
-  const hasDemoSession = cookieStore.getAll().some((c) => c.name === 'careerpilot_session');
+  const hasDemoSession = cookieStore.get('careerpilot_session')?.value === 'active';
   const hasStaffDemo = cookieStore.getAll().some((c) => c.name === 'careerpilot_staff_demo');
+  const cookieRole = cookieStore.get('careerpilot_user_role')?.value?.toLowerCase() ?? '';
+  const isFacultyCookie = hasDemoSession && ['faculty', 'hod', 'tpo', 'admin', 'institution_admin'].includes(cookieRole);
+
+  if (isFacultyCookie) {
+    const { permissions, scopes } = buildPermissions('institution_admin');
+    const userId = decodeURIComponent(cookieStore.get('careerpilot_user_id')?.value || 'faculty_user');
+    const email = decodeURIComponent(cookieStore.get('careerpilot_user_email')?.value || 'faculty@pesitm.edu.in');
+    const fullName = decodeURIComponent(cookieStore.get('careerpilot_user_name')?.value || 'Faculty / TPO');
+    return {
+      context: {
+        userId,
+        email,
+        fullName,
+        role: 'institution_admin',
+        organizationId: DEV_ORG_ID,
+        organizationName: 'PESITM Shivamogga',
+        organizationCode: 'PESITM',
+        departmentId: null,
+        departmentName: null,
+        permissions,
+        scopes,
+        isSuperAdmin: false,
+        isDevFallback: true,
+      },
+      error: null,
+    };
+  }
+
   if (process.env.NODE_ENV === 'production' || !hasDemoSession || !hasStaffDemo) {
     return fail('unauthenticated', 'Authentication required.');
   }
