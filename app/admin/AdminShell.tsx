@@ -80,6 +80,7 @@ const ADMIN_NAV_SECTIONS: NavSection[] = [
   {
     title: 'ADMINISTRATION',
     items: [
+      { label: 'My Profile', href: '/admin/profile', icon: UserCog },
       { label: 'Staff Directory', href: '/admin/users', icon: UserCog },
       { label: 'Roles & Permissions', href: '/admin/roles', icon: Lock },
       { label: 'Audit Activity Logs', href: '/admin/audit-logs', icon: ShieldAlert },
