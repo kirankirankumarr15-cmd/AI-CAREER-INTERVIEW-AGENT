@@ -568,7 +568,6 @@ export default function InterviewRoomPage() {
   // ─── Conclude Interview & Generate Comprehensive Evaluation ─────────────────
   const finishInterviewSession = async (history: ConversationEntry[]) => {
     setProcessing(false);
-    setIsFinishing(true);
     setIsComplete(true);
     setFlowState('INTERVIEW_COMPLETED');
     ttsEngine.stop();
@@ -576,9 +575,49 @@ export default function InterviewRoomPage() {
     setListening(false);
     setAiSpeaking(false);
 
+    // 1. Show instant scorecard in <1s from live session turns & scores
+    const pairs: PrismFinalReport['questionEvaluations'] = [];
+    for (let i = 0; i < history.length; i++) {
+      if (history[i].role === 'ai') {
+        const nextUser = history[i + 1]?.role === 'user' ? history[i + 1].text : '[No response recorded]';
+        pairs.push({
+          questionId: history[i].questionId || `q_${i}`,
+          questionText: history[i].text,
+          studentAnswer: nextUser,
+          category: history[i].category || 'General',
+          score: runningScores.overallScore || 70,
+          feedback: 'Recorded in session transcript. Practice giving concrete examples and measurable results.',
+          modelAnswer: 'Structure your answer with the core concept first, followed by a specific project example and measurable outcome.',
+        });
+      }
+    }
+    const overall = runningScores.overallScore || 70;
+    const instantReport: PrismFinalReport = {
+      overallScore: overall,
+      communication: { score: runningScores.communication || overall, evidence: 'Based on live session responses.', howToImprove: 'Keep answers concise and well-paced.' },
+      technicalAccuracy: { score: runningScores.technicalKnowledge || overall, evidence: 'Based on technical terms covered.', howToImprove: 'Include edge cases and complexity trade-offs.' },
+      structure: { score: runningScores.answerClarity || overall, evidence: 'Based on response organization.', howToImprove: 'Use STAR (Situation, Task, Action, Result) for examples.' },
+      estimatedConfidence: { score: runningScores.confidence || overall, evidence: 'Based on response completeness.', howToImprove: 'Avoid filler words and pause briefly before key points.' },
+      strongAreas: ['Completed interview session', 'Engaged with questions'],
+      weakAreas: ['Add concrete project metrics', 'Elaborate on trade-offs'],
+      recommendations: runningScores.actionableSuggestions || ['Practice weak topics in the Learning Roadmap.'],
+      questionEvaluations: pairs,
+      totalTurns: pairs.length,
+      completedAt: new Date().toISOString(),
+    };
+
+    if (overall) updateScores({ readinessScore: overall });
+    setFinalReport(instantReport);
+    setIsFinishing(false);
+    if (typeof window !== 'undefined') {
+      sessionStorage.setItem('interview_report', JSON.stringify({ sessionId, report: instantReport }));
+      sessionStorage.removeItem('prism_active_interview_session_id');
+    }
+
+    // 2. Persist & enrich in background without blocking the UI
     try {
       const ctrl = new AbortController();
-      const timeoutId = setTimeout(() => ctrl.abort(), 4500);
+      const timeoutId = setTimeout(() => ctrl.abort(), 5000);
       const finishRes = await fetch('/api/interview/finish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -596,52 +635,15 @@ export default function InterviewRoomPage() {
         if (report?.overallScore) {
           updateScores({ readinessScore: report.overallScore });
         }
-        setFinalReport(report);
-        if (typeof window !== 'undefined' && report) {
-          sessionStorage.setItem('interview_report', JSON.stringify({ sessionId, report }));
-          sessionStorage.removeItem('prism_active_interview_session_id');
-        }
-        return;
-      }
-      throw new Error('Finish API returned non-OK');
-    } catch (err) {
-      console.error('[InterviewRoom] Finish error, building local report fallback:', err);
-      const pairs: PrismFinalReport['questionEvaluations'] = [];
-      for (let i = 0; i < history.length; i++) {
-        if (history[i].role === 'ai') {
-          const nextUser = history[i + 1]?.role === 'user' ? history[i + 1].text : '[No response recorded]';
-          pairs.push({
-            questionId: history[i].questionId || `q_${i}`,
-            questionText: history[i].text,
-            studentAnswer: nextUser,
-            category: history[i].category || 'General',
-            score: runningScores.overallScore || 70,
-            feedback: 'Recorded in session transcript. Practice giving concrete examples and measurable results.',
-            modelAnswer: 'Structure your answer with the core concept first, followed by a specific project example and measurable outcome.',
-          });
+        if (report) {
+          setFinalReport(report);
+          if (typeof window !== 'undefined') {
+            sessionStorage.setItem('interview_report', JSON.stringify({ sessionId, report }));
+          }
         }
       }
-      const overall = runningScores.overallScore || 70;
-      const fallbackReport: PrismFinalReport = {
-        overallScore: overall,
-        communication: { score: runningScores.communication || overall, evidence: 'Based on live session responses.', howToImprove: 'Keep answers concise and well-paced.' },
-        technicalAccuracy: { score: runningScores.technicalKnowledge || overall, evidence: 'Based on technical terms covered.', howToImprove: 'Include edge cases and complexity trade-offs.' },
-        structure: { score: runningScores.answerClarity || overall, evidence: 'Based on response organization.', howToImprove: 'Use STAR (Situation, Task, Action, Result) for examples.' },
-        estimatedConfidence: { score: runningScores.confidence || overall, evidence: 'Based on response completeness.', howToImprove: 'Avoid filler words and pause briefly before key points.' },
-        strongAreas: ['Completed interview session', 'Engaged with questions'],
-        weakAreas: ['Add concrete project metrics', 'Elaborate on trade-offs'],
-        recommendations: runningScores.actionableSuggestions || ['Practice weak topics in the Learning Roadmap.'],
-        questionEvaluations: pairs,
-        totalTurns: pairs.length,
-        completedAt: new Date().toISOString(),
-      };
-      setFinalReport(fallbackReport);
-      if (typeof window !== 'undefined') {
-        sessionStorage.setItem('interview_report', JSON.stringify({ sessionId, report: fallbackReport }));
-        sessionStorage.removeItem('prism_active_interview_session_id');
-      }
-    } finally {
-      setIsFinishing(false);
+    } catch {
+      // Instant report is already displayed
     }
   };
 
