@@ -393,15 +393,15 @@ export default function InterviewRoomPage() {
       const turns = Array.isArray(payload.turns) ? payload.turns : [];
       const history: ConversationEntry[] = msgs.length > 0
         ? msgs.filter((m: any) => m.speaker === 'ai' || m.speaker === 'user').map((m: any) => ({
-            role: m.speaker === 'ai' ? 'ai' : 'user',
-            text: m.message,
-            category: m.metadata?.category,
-          }))
+          role: m.speaker === 'ai' ? 'ai' : 'user',
+          text: m.message,
+          category: m.metadata?.category,
+        }))
         : turns.flatMap((t: any) => {
-            const items: ConversationEntry[] = [{ role: 'ai', text: t.questionText, category: t.category }];
-            if (t.studentAnswer) items.push({ role: 'user', text: t.studentAnswer });
-            return items;
-          });
+          const items: ConversationEntry[] = [{ role: 'ai', text: t.questionText, category: t.category }];
+          if (t.studentAnswer) items.push({ role: 'user', text: t.studentAnswer });
+          return items;
+        });
 
       setSessionId(sess.id);
       setConversationHistory(history.length > 0 ? history : [{ role: 'ai', text: payload.resume?.lastQuestion || sess.currentQuestion || 'Let us continue the interview.' }]);
@@ -578,7 +578,7 @@ export default function InterviewRoomPage() {
 
     try {
       const ctrl = new AbortController();
-      const timeoutId = setTimeout(() => ctrl.abort(), 15000);
+      const timeoutId = setTimeout(() => ctrl.abort(), 4500);
       const finishRes = await fetch('/api/interview/finish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -881,7 +881,7 @@ export default function InterviewRoomPage() {
         const d = await res.json();
         setHistorySessions(d.sessions || []);
       }
-    } catch {}
+    } catch { }
   };
 
   // Timer formatting
@@ -926,13 +926,12 @@ export default function InterviewRoomPage() {
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           {/* Live countdown timer */}
           <div
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs font-mono font-bold transition-all ${
-              isUrgentTimer
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs font-mono font-bold transition-all ${isUrgentTimer
                 ? 'bg-rose-950/80 border-rose-500 text-rose-300 animate-pulse'
                 : isWarningTimer
-                ? 'bg-amber-950/80 border-amber-500 text-amber-300'
-                : 'bg-slate-900 border-slate-700/80 text-slate-300'
-            }`}
+                  ? 'bg-amber-950/80 border-amber-500 text-amber-300'
+                  : 'bg-slate-900 border-slate-700/80 text-slate-300'
+              }`}
           >
             <Clock className="h-3.5 w-3.5 opacity-70" />
             <span>{timerMins}:{timerSecs}</span>
@@ -942,11 +941,10 @@ export default function InterviewRoomPage() {
           <button
             onClick={() => setIsMuted(!isMuted)}
             aria-label={isMuted ? 'Unmute AI Voice' : 'Mute AI Voice'}
-            className={`p-1.5 rounded-lg border transition-colors ${
-              isMuted
+            className={`p-1.5 rounded-lg border transition-colors ${isMuted
                 ? 'bg-rose-950/60 border-rose-800 text-rose-400'
                 : 'bg-slate-800/60 border-slate-700 text-slate-300 hover:text-white'
-            }`}
+              }`}
             title={isMuted ? 'Unmute AI Voice' : 'Mute AI Voice'}
           >
             {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
@@ -954,11 +952,10 @@ export default function InterviewRoomPage() {
 
           {/* Suggested 2-min Per-Question Timer */}
           <span
-            className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
-              questionSeconds > 120
+            className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${questionSeconds > 120
                 ? 'bg-amber-950/50 border-amber-700/60 text-amber-300'
                 : 'bg-slate-800/60 border-slate-700 text-slate-300'
-            }`}
+              }`}
             title="Suggested 2 minutes per question (not enforced)"
           >
             <Clock className="h-3 w-3" />
@@ -990,7 +987,7 @@ export default function InterviewRoomPage() {
             onClick={async () => {
               if (!confirm('Delete this interview session permanently?')) return;
               if (sessionId) {
-                await fetch(`/api/interview/session?sessionId=${encodeURIComponent(sessionId)}`, { method: 'DELETE' }).catch(() => {});
+                await fetch(`/api/interview/session?sessionId=${encodeURIComponent(sessionId)}`, { method: 'DELETE' }).catch(() => { });
               }
               router.push('/interview');
             }}
@@ -1195,11 +1192,10 @@ export default function InterviewRoomPage() {
             <div className="absolute top-4 right-4">
               <button
                 onClick={toggleCamera}
-                className={`flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-semibold transition-all ${
-                  cameraEnabled
+                className={`flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-semibold transition-all ${cameraEnabled
                     ? 'bg-blue-950/60 border-blue-500 text-blue-300'
                     : 'bg-slate-900/80 border-slate-700/60 text-slate-400 hover:text-white'
-                }`}
+                  }`}
               >
                 {cameraEnabled ? <Video className="h-3.5 w-3.5 text-blue-400" /> : <VideoOff className="h-3.5 w-3.5" />}
                 <span>{cameraEnabled ? 'Camera On' : 'Enable Camera'}</span>
@@ -1215,13 +1211,12 @@ export default function InterviewRoomPage() {
                   opacity: isAiSpeaking ? [0.6, 0.9, 0.7] : [0.2, 0.35, 0.2],
                 }}
                 transition={{ repeat: Infinity, duration: isAiSpeaking ? 1.5 : 4, ease: 'easeInOut' }}
-                className={`absolute -inset-6 rounded-full blur-xl transition-colors ${
-                  isAiSpeaking
+                className={`absolute -inset-6 rounded-full blur-xl transition-colors ${isAiSpeaking
                     ? 'bg-gradient-to-r from-blue-500/40 via-cyan-400/40 to-indigo-500/40'
                     : isListening
-                    ? 'bg-emerald-500/30'
-                    : 'bg-blue-600/10'
-                }`}
+                      ? 'bg-emerald-500/30'
+                      : 'bg-blue-600/10'
+                  }`}
               />
 
               {/* Middle Rotating Neural Particle Orbit */}
@@ -1237,13 +1232,12 @@ export default function InterviewRoomPage() {
 
                   {/* AI Interviewer Avatar Icon */}
                   <div className="relative z-10 flex flex-col items-center">
-                    <Brain className={`h-10 w-10 transition-colors ${
-                      isAiSpeaking
+                    <Brain className={`h-10 w-10 transition-colors ${isAiSpeaking
                         ? 'text-cyan-400'
                         : isListening
-                        ? 'text-emerald-400'
-                        : 'text-blue-400'
-                    }`} />
+                          ? 'text-emerald-400'
+                          : 'text-blue-400'
+                      }`} />
                   </div>
                 </div>
               </motion.div>
@@ -1268,11 +1262,10 @@ export default function InterviewRoomPage() {
                       duration: 0.6 + (i % 3) * 0.2,
                       ease: 'easeInOut',
                     }}
-                    className={`w-1 rounded-full ${
-                      isAiSpeaking
+                    className={`w-1 rounded-full ${isAiSpeaking
                         ? 'bg-gradient-to-t from-blue-500 to-cyan-300'
                         : 'bg-slate-600'
-                    }`}
+                      }`}
                   />
                 ))}
               </div>
@@ -1392,11 +1385,10 @@ export default function InterviewRoomPage() {
               <motion.div
                 initial={{ opacity: 0, y: 4 }}
                 animate={{ opacity: 1, y: 0 }}
-                className={`p-3.5 rounded-2xl border text-xs space-y-2 ${
-                  isListening
+                className={`p-3.5 rounded-2xl border text-xs space-y-2 ${isListening
                     ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-200'
                     : 'bg-slate-900/70 border-slate-700 text-slate-200'
-                }`}
+                  }`}
               >
                 <div className="flex items-center justify-between font-bold">
                   <div className="flex items-center gap-2 text-emerald-400">
@@ -1451,11 +1443,10 @@ export default function InterviewRoomPage() {
                 <button
                   onClick={toggleMicrophone}
                   disabled={isProcessing || isComplete}
-                  className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all shadow-md ${
-                    isListening
+                  className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all shadow-md ${isListening
                       ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/30 animate-pulse'
                       : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
-                  } disabled:opacity-50`}
+                    } disabled:opacity-50`}
                 >
                   {isListening ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
                   <span>{isListening ? 'Stop Listening' : 'Speak Answer'}</span>
@@ -1475,11 +1466,10 @@ export default function InterviewRoomPage() {
                 {/* Toggle Type Answer */}
                 <button
                   onClick={() => setShowTextInput(!showTextInput)}
-                  className={`flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold border transition-all ${
-                    showTextInput
+                  className={`flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold border transition-all ${showTextInput
                       ? 'bg-blue-950/80 border-blue-500 text-blue-300'
                       : 'bg-slate-800/80 border-slate-700/60 text-slate-300 hover:text-white'
-                  }`}
+                    }`}
                 >
                   <MessageSquare className="h-3.5 w-3.5" />
                   <span>{showTextInput ? 'Hide Text' : 'Type Answer'}</span>
@@ -1558,11 +1548,11 @@ export default function InterviewRoomPage() {
             <div className="grid grid-cols-2 gap-2 pt-1">
               <div>
                 <div className="text-[10px] text-emerald-400 font-semibold mb-1">Strong</div>
-                <div className="text-[10px] text-slate-300">{(adaptiveInfo?.strongTopics || []).slice(0,2).join(', ') || '—'}</div>
+                <div className="text-[10px] text-slate-300">{(adaptiveInfo?.strongTopics || []).slice(0, 2).join(', ') || '—'}</div>
               </div>
               <div>
                 <div className="text-[10px] text-amber-400 font-semibold mb-1">Improve</div>
-                <div className="text-[10px] text-slate-300">{(adaptiveInfo?.weakTopics || []).slice(0,2).join(', ') || '—'}</div>
+                <div className="text-[10px] text-slate-300">{(adaptiveInfo?.weakTopics || []).slice(0, 2).join(', ') || '—'}</div>
               </div>
             </div>
           </div>

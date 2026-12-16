@@ -307,10 +307,13 @@ Return ONLY valid JSON matching this schema:
     let evaluationResult = fallbackReport;
     if (questionTurns.length > 0) {
       try {
-        const aiGenerated = await generatePrismJSON<PrismFinalReport>({
-          systemPrompt: 'You are the PRISM Senior Technical Interview Evaluator. Evaluate strictly with evidence-based scoring and per-question model answers.',
-          userPrompt: evalPrompt,
-        });
+        const aiGenerated = await Promise.race([
+          generatePrismJSON<PrismFinalReport>({
+            systemPrompt: 'You are the PRISM Senior Technical Interview Evaluator. Evaluate strictly with evidence-based scoring and per-question model answers.',
+            userPrompt: evalPrompt,
+          }),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500)),
+        ]);
 
         if (aiGenerated && typeof aiGenerated.overallScore === 'number') {
           const generatedQuestions = aiGenerated.questionEvaluations || [];
