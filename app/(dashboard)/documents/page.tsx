@@ -45,7 +45,7 @@ export default function DocumentsPage() {
           fileName: file.name,
           fileUrl: '',
           docType: activeCategory as any,
-          status: 'Verified',
+          status: 'Extracted',
           createdAt: new Date().toISOString().split('T')[0],
           extractedClaims: extraction,
         });
