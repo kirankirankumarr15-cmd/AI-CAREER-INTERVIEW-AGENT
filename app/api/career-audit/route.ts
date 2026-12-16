@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createClient } from '@/utils/supabase/server';
+import { getAuthenticatedUser } from '@/lib/auth/serverAuth';
 import { computeDeterministicCareerAudit } from '@/lib/career/benchmark-data';
 import { StudentProfile, ProjectItem, CareerAuditResult } from '@/types';
 
@@ -12,7 +13,9 @@ const AuditRequestSchema = z.object({
 export async function GET() {
   try {
     const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
+    const authUser = await getAuthenticatedUser();
+    const { data: { user: sbUser } } = await supabase.auth.getUser();
+    const user = sbUser || (authUser ? { id: authUser.id, email: authUser.email } : null);
 
     if (!user && process.env.NODE_ENV === 'production') {
       return NextResponse.json(
@@ -61,7 +64,9 @@ export async function POST(req: Request) {
 
     const { targetRole, forceRefresh } = parsed.data;
     const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
+    const authUser = await getAuthenticatedUser();
+    const { data: { user: sbUser } } = await supabase.auth.getUser();
+    const user = sbUser || (authUser ? { id: authUser.id, email: authUser.email } : null);
 
     if (!user && process.env.NODE_ENV === 'production') {
       return NextResponse.json(
