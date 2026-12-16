@@ -47,7 +47,6 @@ export default function DocumentsPage() {
           docType: activeCategory as any,
           status: 'Extracted',
           createdAt: new Date().toISOString().split('T')[0],
-          extractedClaims: extraction,
         });
         setActiveExtraction({ docId, fileName: file.name, result: extraction });
       } finally {
