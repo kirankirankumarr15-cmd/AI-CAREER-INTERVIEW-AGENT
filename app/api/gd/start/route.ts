@@ -118,10 +118,13 @@ Return ONLY valid JSON:
     let openingText = `Good morning candidates. Welcome to today's group discussion round on "${topicText}". In this round, we are evaluating substantive content, clear articulation, initiative, and respectful listening. Remember to build constructively on peer arguments rather than speaking over each other. You may raise your hand or take the floor. ${bot1.name}, would you like to initiate the discussion?`;
 
     try {
-      const gen = await generatePrismJSON<{ content: string; suggestedStarter?: string }>({
-        systemPrompt: 'You are the PRISM Group Discussion Moderator.',
-        userPrompt: openingPrompt,
-      });
+      const gen = await Promise.race([
+        generatePrismJSON<{ content: string; suggestedStarter?: string }>({
+          systemPrompt: 'You are the PRISM Group Discussion Moderator.',
+          userPrompt: openingPrompt,
+        }),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500)),
+      ]);
       if (gen?.content) {
         openingText = gen.content;
       }

@@ -60,9 +60,12 @@ export default function GroupDiscussionSetupPage() {
     setError(null);
 
     try {
+      const ctrl = new AbortController();
+      const timeoutId = setTimeout(() => ctrl.abort(), 6000);
       const res = await fetch('/api/gd/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: ctrl.signal,
         body: JSON.stringify({
           topicIndex: selectedTopicIdx,
           customTopic: customTopic.trim() || undefined,
@@ -70,6 +73,7 @@ export default function GroupDiscussionSetupPage() {
           durationMinutes,
         }),
       });
+      clearTimeout(timeoutId);
 
       if (!res.ok) {
         throw new Error(`Failed to initialize session (${res.status})`);
