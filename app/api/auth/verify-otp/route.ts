@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { verifyServerOtp } from '@/lib/auth/otpStore';
+import { verifyServerOtp, verifySignedOtpToken } from '@/lib/auth/otpStore';
 
 export async function POST(req: NextRequest) {
   try {
@@ -14,7 +14,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const result = verifyServerOtp(email, code);
+    const memResult = verifyServerOtp(email, code);
+    const token = req.cookies.get('careerpilot_otp_token')?.value;
+    const result = memResult.success ? memResult : verifySignedOtpToken(token, email, code);
 
     if (!result.success) {
       return NextResponse.json(
@@ -23,10 +25,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    return NextResponse.json({
+    const res = NextResponse.json({
       success: true,
       message: 'OTP verified successfully.',
     });
+    res.cookies.set('careerpilot_otp_token', '', { path: '/', maxAge: 0 });
+    return res;
   } catch (error: unknown) {
     console.error('Error in verify-otp route:', error);
     const errMsg = error instanceof Error ? error.message : 'Verification failed.';

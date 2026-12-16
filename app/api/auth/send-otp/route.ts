@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { storeServerOtp } from '@/lib/auth/otpStore';
+import { storeServerOtp, createSignedOtpToken } from '@/lib/auth/otpStore';
 import { sendOtpEmail, isEmailConfigured } from '@/lib/email/mailer';
 
 export async function POST(req: NextRequest) {
@@ -30,12 +30,20 @@ export async function POST(req: NextRequest) {
     });
 
     if (emailResult.delivered) {
-      return NextResponse.json({
+      const res = NextResponse.json({
         success: true,
         delivered: true,
         email,
         message: `Verification code successfully sent to ${email}. Check your inbox (and Spam folder).`,
       });
+      res.cookies.set('careerpilot_otp_token', createSignedOtpToken(email, code), {
+        httpOnly: true,
+        sameSite: 'lax',
+        path: '/',
+        maxAge: 600,
+        secure: process.env.NODE_ENV === 'production',
+      });
+      return res;
     } else {
       if (process.env.NODE_ENV !== 'production') {
         console.warn(`[DEV LOG] Email dispatch failed: ${emailResult.error || 'SMTP unconfigured'}. Code for ${email} is ${code}`);
