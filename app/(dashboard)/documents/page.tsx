@@ -37,7 +37,21 @@ export default function DocumentsPage() {
     const { data: { user } } = await supabase.auth.getUser();
 
     if (!user) {
-      setIsProcessing(false);
+      try {
+        const text = file.type === 'text/plain' ? await file.text() : `Uploaded document: ${file.name} (${activeCategory})`;
+        const extraction = await processDocumentText(text, activeCategory);
+        addDocument({
+          id: docId,
+          fileName: file.name,
+          category: activeCategory as any,
+          uploadedAt: new Date().toISOString(),
+          verificationStatus: 'Pending',
+          extractedClaims: extraction,
+        });
+        setActiveExtraction({ docId, fileName: file.name, result: extraction });
+      } finally {
+        setIsProcessing(false);
+      }
       return;
     }
 
