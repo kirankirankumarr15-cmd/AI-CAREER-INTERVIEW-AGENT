@@ -204,13 +204,6 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
               <LogOut className="h-4 w-4" />
             </button>
           </div>
-          <Link
-            href="/dashboard"
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-bold transition-all shadow-sm"
-          >
-            <ArrowLeft className="h-3.5 w-3.5 text-blue-600" />
-            <span>Switch to Student View</span>
-          </Link>
           <button
             type="button"
             onClick={async () => {
