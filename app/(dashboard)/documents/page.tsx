@@ -43,9 +43,10 @@ export default function DocumentsPage() {
         addDocument({
           id: docId,
           fileName: file.name,
-          type: activeCategory as any,
-          uploadedAt: new Date().toISOString(),
-          verificationStatus: 'Pending',
+          fileUrl: '',
+          docType: activeCategory as any,
+          status: 'Verified',
+          createdAt: new Date().toISOString().split('T')[0],
           extractedClaims: extraction,
         });
         setActiveExtraction({ docId, fileName: file.name, result: extraction });
