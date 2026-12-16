@@ -66,9 +66,12 @@ export default function LoginPage() {
     } catch {}
   };
 
-  const recordLogin = async () => {
+  const recordLogin = async (loginEmail?: string) => {
     try {
+      const key = loginEmail ? `careerpilot_tracked_login_${loginEmail.toLowerCase()}` : '';
+      if (key && sessionStorage.getItem(key)) return;
       const response = await fetch('/api/auth/track-login', { method: 'POST' });
+      if (response.ok && key) sessionStorage.setItem(key, '1');
       if (!response.ok) console.warn('[Login] Could not sync login activity to the dashboard.');
     } catch (error) {
       console.warn('[Login] Could not sync login activity:', error);
@@ -81,6 +84,23 @@ export default function LoginPage() {
     setLoading(true);
 
     const cleanEmail = email.trim();
+    const lowerEmail = cleanEmail.toLowerCase();
+
+    // Prevent using the same Gmail for both Faculty/TPO and Student
+    try {
+      const staffEmails: string[] = JSON.parse(localStorage.getItem('careerpilot_staff_emails') || '[]');
+      const studentEmails: string[] = JSON.parse(localStorage.getItem('careerpilot_student_emails') || '[]');
+      if (activeTab === 'STUDENT' && (staffEmails.includes(lowerEmail) || lowerEmail === 'hod@pesitm.edu.in' || lowerEmail === 'admin@pesitm.edu.in')) {
+        setErrorMsg('This email is registered as Faculty / TPO. Please sign in on the Faculty / TPO tab.');
+        setLoading(false);
+        return;
+      }
+      if (activeTab === 'HOD' && studentEmails.includes(lowerEmail)) {
+        setErrorMsg('This email is registered as a Student. Please use a different email for Faculty / TPO.');
+        setLoading(false);
+        return;
+      }
+    } catch {}
 
     // 1. Attempt Server-Side Supabase Authentication
     try {
@@ -106,11 +126,15 @@ export default function LoginPage() {
             resolvedName = staff.fullName || resolvedName;
           }
           setSessionCookies(u?.id, u?.email, resolvedRole, resolvedName);
-          await recordLogin();
+          await recordLogin(cleanEmail);
           router.push('/admin/dashboard');
           return;
         }
-        await recordLogin();
+        try {
+          const se: string[] = JSON.parse(localStorage.getItem('careerpilot_student_emails') || '[]');
+          if (!se.includes(lowerEmail)) localStorage.setItem('careerpilot_student_emails', JSON.stringify([...se, lowerEmail]));
+        } catch {}
+        await recordLogin(cleanEmail);
         router.push('/dashboard');
         return;
       }
@@ -148,7 +172,13 @@ export default function LoginPage() {
         fullName: verification.user.fullName,
         role: (userRole === 'faculty' ? 'tpo' : userRole) as any,
       });
-      await recordLogin();
+      if (userRole === 'student') {
+        try {
+          const se: string[] = JSON.parse(localStorage.getItem('careerpilot_student_emails') || '[]');
+          if (!se.includes(lowerEmail)) localStorage.setItem('careerpilot_student_emails', JSON.stringify([...se, lowerEmail]));
+        } catch {}
+      }
+      await recordLogin(cleanEmail);
       router.push(isInstitutionalStaff ? '/admin/dashboard' : '/dashboard');
       return;
     }
