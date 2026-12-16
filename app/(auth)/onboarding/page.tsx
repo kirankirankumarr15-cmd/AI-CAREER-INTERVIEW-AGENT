@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useProfileStore } from '@/store/useProfileStore';
 import {
   Sparkles, CheckCircle2, ArrowRight, ArrowLeft,
-  GraduationCap, Briefcase, Building2, Check, Award,
+  GraduationCap, Briefcase, Check, Award,
 } from 'lucide-react';
 
 const BRANCH_OPTIONS = [

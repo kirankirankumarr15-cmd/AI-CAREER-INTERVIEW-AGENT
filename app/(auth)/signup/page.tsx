@@ -2,7 +2,6 @@
 
 import { useState, useEffect } from 'react';
 import { User, Mail, Lock, GraduationCap, Loader2, RefreshCw, KeyRound, CheckCircle2 } from 'lucide-react';
-import Image from 'next/image';
 import Link from 'next/link';
 import { createClient } from '@/utils/supabase/client';
 import { registerUser } from '@/lib/auth/userStore';
