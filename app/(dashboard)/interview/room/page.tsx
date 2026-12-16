@@ -41,6 +41,10 @@ import {
   X,
   Maximize2,
   Minimize2,
+  Pause,
+  Play,
+  SkipForward,
+  Trash2,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -106,6 +110,12 @@ export default function InterviewRoomPage() {
     technicalSubject,
     durationMinutes = 15,
     difficultyPolicy = 'ADAPTIVE',
+    questionCount,
+    language = 'English',
+    answerMode = 'voice',
+    useResume = true,
+    jobDescription = '',
+    storeAudio = false,
     setAiSpeaking,
     setListening,
     setProcessing,
@@ -117,11 +127,25 @@ export default function InterviewRoomPage() {
   // ─── Session State ──────────────────────────────────────────────────────────
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [turnIndex, setTurnIndex] = useState(0);
-  const totalTurns = durationMinutes === 10 ? 4 : durationMinutes === 20 ? 8 : 6;
+  const totalTurns = questionCount || (durationMinutes === 10 ? 5 : durationMinutes === 20 ? 10 : 8);
+  const [isPaused, setIsPaused] = useState(false);
+  const [questionSeconds, setQuestionSeconds] = useState(0);
   const [lastQuestionId, setLastQuestionId] = useState<string | null>(null);
   const [lastQuestion, setLastQuestion] = useState('');
   const [lastQuestionCategory, setLastQuestionCategory] = useState('Introduction');
   const [isComplete, setIsComplete] = useState(false);
+
+  useEffect(() => {
+    setQuestionSeconds(0);
+  }, [turnIndex, lastQuestion]);
+
+  useEffect(() => {
+    if (isPaused || isComplete) return;
+    const t = setInterval(() => {
+      setQuestionSeconds((s) => s + 1);
+    }, 1000);
+    return () => clearInterval(t);
+  }, [isPaused, isComplete]);
   const [isFinishing, setIsFinishing] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [activeSidebarTab, setActiveSidebarTab] = useState<'interview' | 'history' | 'mocks' | 'feedback' | 'progress' | 'profile' | 'help'>('interview');
@@ -877,6 +901,7 @@ export default function InterviewRoomPage() {
           {/* Mute AI Voice */}
           <button
             onClick={() => setIsMuted(!isMuted)}
+            aria-label={isMuted ? 'Unmute AI Voice' : 'Mute AI Voice'}
             className={`p-1.5 rounded-lg border transition-colors ${
               isMuted
                 ? 'bg-rose-950/60 border-rose-800 text-rose-400'
@@ -885,6 +910,55 @@ export default function InterviewRoomPage() {
             title={isMuted ? 'Unmute AI Voice' : 'Mute AI Voice'}
           >
             {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+          </button>
+
+          {/* Suggested 2-min Per-Question Timer */}
+          <span
+            className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
+              questionSeconds > 120
+                ? 'bg-amber-950/50 border-amber-700/60 text-amber-300'
+                : 'bg-slate-800/60 border-slate-700 text-slate-300'
+            }`}
+            title="Suggested 2 minutes per question (not enforced)"
+          >
+            <Clock className="h-3 w-3" />
+            {Math.floor(questionSeconds / 60)}:{String(questionSeconds % 60).padStart(2, '0')} / 2:00
+          </span>
+
+          {/* Pause / Resume */}
+          <button
+            type="button"
+            onClick={() => {
+              const nextPaused = !isPaused;
+              setIsPaused(nextPaused);
+              if (nextPaused) {
+                ttsEngine.stop();
+                sttEngine.stop();
+                setListening(false);
+              }
+            }}
+            aria-label={isPaused ? 'Resume Interview' : 'Pause Interview'}
+            className="flex items-center gap-1 bg-slate-800/80 hover:bg-slate-700 text-slate-200 px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-slate-700 transition-all"
+          >
+            {isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+            <span className="hidden lg:inline">{isPaused ? 'Resume' : 'Pause'}</span>
+          </button>
+
+          {/* Delete Interview */}
+          <button
+            type="button"
+            onClick={async () => {
+              if (!confirm('Delete this interview session permanently?')) return;
+              if (sessionId) {
+                await fetch(`/api/interview/session?sessionId=${encodeURIComponent(sessionId)}`, { method: 'DELETE' }).catch(() => {});
+              }
+              router.push('/interview');
+            }}
+            aria-label="Delete this interview"
+            title="Delete this interview"
+            className="p-1.5 rounded-lg border border-slate-700 bg-slate-800/60 text-slate-400 hover:text-rose-400 hover:border-rose-800 transition-colors"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
           </button>
 
           {/* End Interview Action */}
@@ -1369,6 +1443,18 @@ export default function InterviewRoomPage() {
                 >
                   <MessageSquare className="h-3.5 w-3.5" />
                   <span>{showTextInput ? 'Hide Text' : 'Type Answer'}</span>
+                </button>
+
+                {/* Skip Question */}
+                <button
+                  type="button"
+                  onClick={() => handleSubmitAnswer('[Skipped by candidate]')}
+                  disabled={isProcessing || isComplete}
+                  aria-label="Skip question"
+                  className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold bg-slate-800/80 hover:bg-slate-700 text-slate-300 border border-slate-700/60 transition-all disabled:opacity-40"
+                >
+                  <SkipForward className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Skip</span>
                 </button>
               </div>
 

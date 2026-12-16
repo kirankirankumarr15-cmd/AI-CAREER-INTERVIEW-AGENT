@@ -20,6 +20,8 @@ import {
   Clock,
   Shield,
   HelpCircle,
+  Share2,
+  Trash2,
 } from 'lucide-react';
 
 export default function InterviewResultsPage() {
@@ -27,6 +29,17 @@ export default function InterviewResultsPage() {
   const [report, setReport] = useState<PrismFinalReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [expandedQuestions, setExpandedQuestions] = useState<Record<string, boolean>>({});
+  const [historyList, setHistoryList] = useState<Array<{ id: string; role: string; overall_score: number; created_at: string }>>([]);
+  const [shareCopied, setShareCopied] = useState(false);
+
+  useEffect(() => {
+    fetch('/api/interview/history')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.sessions) setHistoryList(d.sessions.slice(0, 8));
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     async function loadReport() {
@@ -181,18 +194,37 @@ export default function InterviewResultsPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             onClick={handlePrint}
-            className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold flex items-center gap-1.5 transition-colors"
+            className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold flex items-center gap-1.5 transition-colors"
           >
-            <Printer className="h-3.5 w-3.5" /> Export PDF / Print
+            <Printer className="h-3.5 w-3.5" /> Download PDF
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                navigator.clipboard.writeText(window.location.href);
+                setShareCopied(true);
+                setTimeout(() => setShareCopied(false), 2500);
+              }
+            }}
+            className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold flex items-center gap-1.5 transition-colors"
+          >
+            <Share2 className="h-3.5 w-3.5" /> {shareCopied ? 'Link Copied' : 'Share with Mentor'}
+          </button>
+          <Link
+            href="/learn"
+            className="px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 text-xs font-bold flex items-center gap-1.5 transition-colors"
+          >
+            <Lightbulb className="h-3.5 w-3.5" /> Practice Weak Topics
+          </Link>
           <Link
             href="/interview"
             className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
           >
-            <RotateCcw className="h-3.5 w-3.5" /> Retry Round
+            <RotateCcw className="h-3.5 w-3.5" /> Retry Interview
           </Link>
         </div>
       </div>
@@ -241,6 +273,105 @@ export default function InterviewResultsPage() {
               <p className="text-[10px] text-slate-400 mt-1">Compared with previous round</p>
             </div>
           )}
+        </div>
+
+        {/* 5-Axis Skill Radar Chart + Past Interviews Progress */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 py-2">
+          <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 flex flex-col items-center">
+            <div className="w-full flex items-center justify-between mb-2">
+              <span className="text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                5-Pillar Skill Radar
+              </span>
+              <span className="text-[11px] text-slate-400">AI feedback is for practice.</span>
+            </div>
+            {(() => {
+              const axes = [
+                { label: 'Relevance', val: report.overallScore },
+                { label: 'Clarity', val: report.structure.score },
+                { label: 'Technical', val: report.technicalAccuracy.score },
+                { label: 'Depth', val: Math.round((report.technicalAccuracy.score + report.structure.score) / 2) },
+                { label: 'Confidence', val: (report as any).confidence?.score ?? (report as any).estimatedConfidence?.score ?? report.communication.score },
+              ];
+              const cx = 130;
+              const cy = 110;
+              const rMax = 75;
+              const pointAt = (idx: number, pct: number) => {
+                const angle = (-Math.PI / 2) + (idx * 2 * Math.PI) / axes.length;
+                const r = (Math.max(10, Math.min(100, pct)) / 100) * rMax;
+                return `${(cx + r * Math.cos(angle)).toFixed(1)},${(cy + r * Math.sin(angle)).toFixed(1)}`;
+              };
+              const polyPoints = axes.map((a, i) => pointAt(i, a.val)).join(' ');
+              return (
+                <svg viewBox="0 0 260 220" className="w-full max-w-[260px] h-52" role="img" aria-label="Skill radar chart">
+                  {[25, 50, 75, 100].map((ring) => (
+                    <polygon
+                      key={ring}
+                      points={axes.map((_, i) => pointAt(i, ring)).join(' ')}
+                      fill="none"
+                      stroke="currentColor"
+                      className="text-slate-200 dark:text-slate-700"
+                      strokeWidth="1"
+                    />
+                  ))}
+                  {axes.map((a, i) => {
+                    const angle = (-Math.PI / 2) + (i * 2 * Math.PI) / axes.length;
+                    const lx = cx + (rMax + 20) * Math.cos(angle);
+                    const ly = cy + (rMax + 14) * Math.sin(angle);
+                    return (
+                      <text
+                        key={a.label}
+                        x={lx}
+                        y={ly}
+                        textAnchor="middle"
+                        className="fill-slate-600 dark:fill-slate-300 text-[9px] font-bold"
+                      >
+                        {a.label}
+                      </text>
+                    );
+                  })}
+                  <polygon
+                    points={polyPoints}
+                    fill="rgba(37, 99, 235, 0.22)"
+                    stroke="#2563eb"
+                    strokeWidth="2"
+                  />
+                </svg>
+              );
+            })()}
+          </div>
+
+          <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 flex flex-col justify-between">
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                Past Interviews &amp; Progress
+              </span>
+              <span className="text-[11px] font-bold text-blue-600">
+                {historyList.length} recorded
+              </span>
+            </div>
+            {historyList.length === 0 ? (
+              <p className="text-xs text-slate-500 my-auto text-center">
+                Complete more interviews to track your score progression over time.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {historyList.slice(0, 5).map((h, i) => (
+                  <div key={h.id || i} className="space-y-1">
+                    <div className="flex justify-between text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                      <span className="truncate">{h.role || 'Mock Interview'}</span>
+                      <span>{Math.round(h.overall_score || 0)}%</span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                      <div
+                        className="h-full bg-blue-600 rounded-full"
+                        style={{ width: `${Math.min(100, Math.max(5, h.overall_score || 0))}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* The 4 Core PRISM Metric Pillars */}

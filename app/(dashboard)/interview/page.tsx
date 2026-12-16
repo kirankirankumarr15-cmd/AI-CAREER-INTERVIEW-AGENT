@@ -23,6 +23,8 @@ import {
   RefreshCw,
   AlertCircle,
   Cpu,
+  Mic,
+  Video,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -49,6 +51,37 @@ export default function InterviewSetupPage() {
   const [mode, setMode] = useState<InterviewMode>('Professional');
   const [durationMinutes, setDurationMinutes] = useState<number>(15);
   const [difficultyPolicy, setDifficultyPolicy] = useState<'FIXED' | 'ADAPTIVE' | 'CHALLENGE'>('ADAPTIVE');
+  const [questionCount, setQuestionCount] = useState<5 | 8 | 10>(8);
+  const [language, setLanguage] = useState<'English' | 'Kannada' | 'Hindi'>('English');
+  const [answerMode, setAnswerMode] = useState<'voice' | 'text'>('voice');
+  const [useResume, setUseResume] = useState<boolean>(true);
+  const [jobDescription, setJobDescription] = useState<string>('');
+  const [consentGiven, setConsentGiven] = useState<boolean>(false);
+  const [storeAudio, setStoreAudio] = useState<boolean>(false);
+  const [micStatus, setMicStatus] = useState<'idle' | 'granted' | 'denied'>('idle');
+  const [camStatus, setCamStatus] = useState<'off' | 'granted' | 'denied'>('off');
+
+  const checkMicPermission = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((t) => t.stop());
+      setMicStatus('granted');
+      setConsentGiven(true);
+    } catch {
+      setMicStatus('denied');
+      setAnswerMode('text');
+    }
+  };
+
+  const checkCamPermission = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      stream.getTracks().forEach((t) => t.stop());
+      setCamStatus('granted');
+    } catch {
+      setCamStatus('denied');
+    }
+  };
 
   // Gemini LLM Connection Test States
   const [testingGemini, setTestingGemini] = useState(false);
@@ -95,6 +128,13 @@ export default function InterviewSetupPage() {
       technicalSubject: interviewType === 'Technical' ? technicalSubject : undefined,
       durationMinutes,
       difficultyPolicy,
+      language,
+      answerMode,
+      useResume,
+      jobDescription,
+      questionCount,
+      storeAudio,
+      consentGiven,
     });
     router.push('/interview/room');
   };
@@ -574,6 +614,163 @@ export default function InterviewSetupPage() {
                 </div>
               );
             })}
+          </div>
+        </div>
+
+        {/* 6. Questions, Language, Answer Mode & Personalization */}
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-5">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+            6. Questions, Language, Answer Mode &amp; Resume Personalization
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                Number of Questions
+              </label>
+              <div className="flex gap-2">
+                {([5, 8, 10] as const).map((cnt) => (
+                  <button
+                    key={cnt}
+                    type="button"
+                    onClick={() => setQuestionCount(cnt)}
+                    className={`flex-1 py-2 rounded-xl text-xs font-bold border transition-all ${
+                      questionCount === cnt
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    {cnt} Qs
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                Interview Language
+              </label>
+              <select
+                value={language}
+                onChange={(e) => setLanguage(e.target.value as 'English' | 'Kannada' | 'Hindi')}
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-bold text-slate-800 dark:text-slate-100"
+              >
+                <option value="English">English</option>
+                <option value="Kannada">Kannada</option>
+                <option value="Hindi">Hindi</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                Answer Mode
+              </label>
+              <div className="flex gap-2">
+                {(['voice', 'text'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setAnswerMode(m)}
+                    className={`flex-1 py-2 rounded-xl text-xs font-bold border capitalize transition-all ${
+                      answerMode === m
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    {m === 'voice' ? 'Voice (Mic)' : 'Text (Typed)'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+            <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={useResume}
+                onChange={(e) => setUseResume(e.target.checked)}
+                className="mt-0.5 rounded text-blue-600 focus:ring-blue-500"
+              />
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  Use my resume and projects
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  Personalize 1–2 deep-dive questions from your verified Student Profile &amp; Documents Vault.
+                </div>
+              </div>
+            </label>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Optional Job Description (Role-Specific)
+              </label>
+              <textarea
+                rows={2}
+                value={jobDescription}
+                onChange={(e) => setJobDescription(e.target.value)}
+                placeholder="Paste a job description to tailor questions..."
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* 7. Mic & Camera Permission Check + Consent + Tips */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-3">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              Device Check &amp; Explicit Consent
+            </h2>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={checkMicPermission}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
+              >
+                <Mic className="h-3.5 w-3.5 text-blue-600" />
+                {micStatus === 'granted' ? 'Mic Ready' : micStatus === 'denied' ? 'Mic Denied (Using Text)' : 'Test Microphone'}
+              </button>
+              <button
+                type="button"
+                onClick={checkCamPermission}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
+              >
+                <Video className="h-3.5 w-3.5 text-slate-500" />
+                {camStatus === 'granted' ? 'Camera Ready (Optional)' : 'Camera Off (Optional)'}
+              </button>
+            </div>
+            <label className="flex items-start gap-2.5 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={consentGiven}
+                onChange={(e) => setConsentGiven(e.target.checked)}
+                className="mt-0.5 rounded text-blue-600"
+              />
+              <span>
+                I consent to microphone/camera use during this session. By default only transcripts are saved; AI feedback is for practice.
+              </span>
+            </label>
+            <label className="flex items-start gap-2.5 text-[11px] text-slate-500 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={storeAudio}
+                onChange={(e) => setStoreAudio(e.target.checked)}
+                className="mt-0.5 rounded text-blue-600"
+              />
+              <span>Opt-in: Save my voice audio privately in addition to transcripts.</span>
+            </label>
+          </div>
+
+          <div className="bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-200 dark:border-slate-700/60 p-5 space-y-2 text-xs text-slate-600 dark:text-slate-400">
+            <p className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+              <Info className="h-4 w-4 text-blue-600" /> Quick Interview Tips
+            </p>
+            <ul className="list-disc pl-4 space-y-1 text-[11px]">
+              <li>Speak clearly for ~60–120 seconds per answer; you can edit the transcript before submitting.</li>
+              <li>For behavioral questions, structure your answer with <strong>STAR</strong> (Situation, Task, Action, Result).</li>
+              <li>If your mic is blocked or unavailable, you can switch to typed answers anytime.</li>
+            </ul>
           </div>
         </div>
 

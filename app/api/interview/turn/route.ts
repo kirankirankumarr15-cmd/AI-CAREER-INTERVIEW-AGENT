@@ -28,6 +28,22 @@ import { buildKnowledgeContext, retrieveKnowledge } from '@/lib/rag/knowledgeBas
 import { learningStore } from '@/lib/ai/learningStore';
 import { getStudentLongTermMemory } from '@/lib/ai/studentMemory';
 import { getQuestionsForTrack } from '@/lib/interview/questionBank';
+import { computeVoiceMetrics } from '@/lib/interview/agentPrompts';
+
+const dailyTurnCounter = new Map<string, { day: string; count: number }>();
+const MAX_DAILY_TURNS = 250;
+
+function checkDailyTurnLimit(userId: string): boolean {
+  const day = new Date().toISOString().slice(0, 10);
+  const entry = dailyTurnCounter.get(userId);
+  if (!entry || entry.day !== day) {
+    dailyTurnCounter.set(userId, { day, count: 1 });
+    return true;
+  }
+  if (entry.count >= MAX_DAILY_TURNS) return false;
+  entry.count += 1;
+  return true;
+}
 
 const TurnSchema = z.object({
   sessionId: z.string().min(1),
@@ -46,6 +62,13 @@ const TurnSchema = z.object({
   panelInterviewerName: z.string().nullish().transform((v) => v ?? undefined),
   isFirstTimerMode: z.boolean().optional().default(false),
   difficultyPolicy: z.enum(['FIXED', 'ADAPTIVE', 'CHALLENGE']).optional(),
+  language: z.enum(['English', 'Kannada', 'Hindi']).optional().default('English'),
+  answerMode: z.enum(['voice', 'text']).optional().default('voice'),
+  jobDescription: z.string().max(4000).optional(),
+  voiceDurationSec: z.number().min(0).max(1800).optional(),
+  longPauses: z.number().int().min(0).max(100).optional().default(0),
+  followUpCount: z.number().int().min(0).max(5).optional().default(0),
+  skipped: z.boolean().optional().default(false),
   conversationHistory: z.array(z.object({
     role: z.enum(['ai', 'user']),
     text: z.string().max(5000),
@@ -148,6 +171,12 @@ async function handleInterviewTurn(req: Request, onSpeechDelta?: (delta: string,
 
     const authUser = await getAuthenticatedUser();
     const userId = authUser?.id || profile.id || 'student-demo';
+    if (!checkDailyTurnLimit(userId)) {
+      return NextResponse.json(
+        { error: 'Daily interview turn limit reached. Please try again tomorrow.' },
+        { status: 429 }
+      );
+    }
 
     // Backend state guard: do not accept turns for completed/expired sessions
     let sessionRow: any = null;
@@ -503,6 +532,41 @@ async function handleInterviewTurn(req: Request, onSpeechDelta?: (delta: string,
     } catch {}
 
     const studentMemory = getStudentLongTermMemory(userId);
+    const voiceMetrics =
+      parsed.data.answerMode === 'voice' && parsed.data.voiceDurationSec
+        ? computeVoiceMetrics(parsed.data.studentAnswer, parsed.data.voiceDurationSec, parsed.data.longPauses)
+        : undefined;
+
+    // Best-effort Supabase interview_turns persistence
+    try {
+      const supabase = await createClient();
+      const baseOrder = turnIndex * 2 + 2;
+      await supabase.from('interview_turns').insert([
+        {
+          session_id: sessionId,
+          order_no: baseOrder,
+          kind: 'answer',
+          text: parsed.data.skipped ? '[Skipped]' : parsed.data.studentAnswer,
+          scores: evaluation,
+          feedback: {
+            acknowledgment: adaptiveResult.acknowledgment,
+            answerAnalysis: adaptiveResult.answerAnalysis,
+            feedback: adaptiveResult.feedback,
+            voiceMetrics,
+          },
+        },
+        ...(adaptiveResult.nextQuestionText && !adaptiveResult.isInterviewComplete
+          ? [
+              {
+                session_id: sessionId,
+                order_no: baseOrder + 1,
+                kind: adaptiveResult.category?.toLowerCase().includes('follow') ? 'followup' : 'question',
+                text: adaptiveResult.nextQuestionText,
+              },
+            ]
+          : []),
+      ]);
+    } catch {}
 
     const conversation = {
       acknowledgment: adaptiveResult.acknowledgment,
@@ -544,6 +608,7 @@ async function handleInterviewTurn(req: Request, onSpeechDelta?: (delta: string,
         currentDifficulty: adaptiveResult.currentDifficulty,
       },
       evaluation,
+      voiceMetrics,
       runningScores: {
         overallScore: avgScore,
         communication: commScore,

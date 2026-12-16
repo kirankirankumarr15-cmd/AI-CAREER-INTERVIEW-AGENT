@@ -29,6 +29,11 @@ const StartSchema = z.object({
   companyName:      z.string().max(200).optional(),
   experienceLevel:  z.enum(['Fresh Graduate', 'Junior (1-2 yrs)', 'Mid-Level (3+ yrs)']).optional().default('Fresh Graduate'),
   totalTurns:       z.number().int().min(3).max(20).default(6),
+  language:         z.enum(['English', 'Kannada', 'Hindi']).optional().default('English'),
+  answerMode:       z.enum(['voice', 'text']).optional().default('voice'),
+  useResume:        z.boolean().optional().default(true),
+  jobDescription:   z.string().max(4000).optional(),
+  storeAudio:       z.boolean().optional().default(false),
   isFirstTimerMode: z.boolean().optional().default(false),
   sessionMode:      z.enum(['solo','panel','peer','first_timer']).optional().default('solo'),
   difficultyPolicy: z.enum(['FIXED','ADAPTIVE','CHALLENGE']).optional().default('ADAPTIVE'),
@@ -63,7 +68,7 @@ export async function POST(req: Request) {
     const {
       targetRole, interviewType, difficulty, mode,
       companyName, experienceLevel, totalTurns, isFirstTimerMode, sessionMode,
-      difficultyPolicy,
+      difficultyPolicy, language, answerMode, useResume, jobDescription, storeAudio,
       panelConfig, profile, projects,
     } = parsed.data;
 
@@ -183,10 +188,23 @@ export async function POST(req: Request) {
         panel_config: panelConfig ? JSON.stringify(panelConfig) : null,
         dialog_state: 'greeting',
         turn_count: 0,
-        session_metadata: { totalTurns, isFirstTimerMode, experienceLevel },
+        session_metadata: { totalTurns, isFirstTimerMode, experienceLevel, language, answerMode, useResume, storeAudio },
+        role: targetRole,
+        type: interviewType,
+        language,
+        answer_mode: answerMode,
+        use_resume: useResume,
+        job_description: jobDescription || null,
+        store_audio: storeAudio,
         started_at: startedAt.toISOString(),
         deadline_at: deadlineAt.toISOString(),
         duration_seconds: durationSeconds,
+      });
+      await supabase.from('interview_turns').insert({
+        session_id: sessionId,
+        order_no: 1,
+        kind: 'question',
+        text: greeting.questionText,
       });
     } catch {
       // Non-blocking fallback

@@ -14,6 +14,13 @@ interface InterviewState {
   technicalSubject?: string;
   durationMinutes?: number;
   difficultyPolicy?: 'FIXED' | 'ADAPTIVE' | 'CHALLENGE';
+  language?: 'English' | 'Kannada' | 'Hindi';
+  answerMode?: 'voice' | 'text';
+  useResume?: boolean;
+  jobDescription?: string;
+  questionCount?: 5 | 8 | 10;
+  storeAudio?: boolean;
+  consentGiven?: boolean;
   currentQuestionIndex: number;
   questions: InterviewQuestionItem[];
   isAiSpeaking: boolean;
@@ -43,6 +50,13 @@ interface InterviewState {
     technicalSubject?: string;
     durationMinutes?: number;
     difficultyPolicy?: 'FIXED' | 'ADAPTIVE' | 'CHALLENGE';
+    language?: 'English' | 'Kannada' | 'Hindi';
+    answerMode?: 'voice' | 'text';
+    useResume?: boolean;
+    jobDescription?: string;
+    questionCount?: 5 | 8 | 10;
+    storeAudio?: boolean;
+    consentGiven?: boolean;
   }) => void;
   setQuestions: (questions: InterviewQuestionItem[]) => void;
   nextQuestion: () => void;
@@ -81,6 +95,13 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
       technicalSubject: config.technicalSubject,
       durationMinutes: config.durationMinutes || 15,
       difficultyPolicy: config.difficultyPolicy || 'ADAPTIVE',
+      language: config.language || 'English',
+      answerMode: config.answerMode || 'voice',
+      useResume: config.useResume ?? true,
+      jobDescription: config.jobDescription || '',
+      questionCount: config.questionCount || 8,
+      storeAudio: config.storeAudio ?? false,
+      consentGiven: config.consentGiven ?? false,
       currentQuestionIndex: 0,
       questions: [],
       transcript: '',
