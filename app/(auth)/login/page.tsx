@@ -29,7 +29,6 @@ export default function LoginPage() {
       const remembered = localStorage.getItem('careerpilot_remembered_login');
       if (remembered) {
         const parsed = JSON.parse(remembered);
-        if (parsed.email) setEmail(parsed.email);
         if (parsed.activeTab === 'HOD' || parsed.activeTab === 'STUDENT') setActiveTab(parsed.activeTab);
         if (parsed.staffRole === 'faculty' || parsed.staffRole === 'admin' || parsed.staffRole === 'tpo') {
           setStaffRole(parsed.staffRole);
@@ -344,6 +343,7 @@ export default function LoginPage() {
                 <input
                   type="email"
                   required
+                  autoComplete="off"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder={activeTab === 'HOD' ? 'hod@pesitm.edu.in' : 'student@pesitm.edu.in'}
