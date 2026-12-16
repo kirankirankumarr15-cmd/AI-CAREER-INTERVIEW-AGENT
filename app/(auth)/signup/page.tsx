@@ -189,7 +189,20 @@ export default function StudentSignUpPage() {
         console.warn('[Signup] Could not sync login activity:', syncError);
       }
 
-      // 5. Sync profile store
+      // 5. Sync profile store & remember staff email if faculty/admin/TPO
+      if (role === 'faculty') {
+        try {
+          const existingStaff = JSON.parse(localStorage.getItem('careerpilot_staff_emails') || '[]') as string[];
+          const lower = email.trim().toLowerCase();
+          if (!existingStaff.includes(lower)) {
+            localStorage.setItem('careerpilot_staff_emails', JSON.stringify([...existingStaff, lower]));
+          }
+          localStorage.setItem(
+            'careerpilot_remembered_login',
+            JSON.stringify({ email: email.trim(), activeTab: 'HOD', staffRole: 'faculty' })
+          );
+        } catch {}
+      }
       localStorage.setItem('careerpilot_current_user', JSON.stringify({
         email: email.trim(),
         fullName: fullName.trim(),
