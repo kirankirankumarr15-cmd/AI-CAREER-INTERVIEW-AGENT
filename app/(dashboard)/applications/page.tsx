@@ -556,14 +556,14 @@ export default function ApplicationsPage() {
 
       {/* Company Directory Modal (inside dashboard layout) */}
       {showAllCompaniesModal && (() => {
-        const grouped = Array.from(
-          liveJobs.reduce((map, job) => {
+        const grouped = (Array.from(
+          liveJobs.reduce((map: Map<string, { company: string; roles: string[] }>, job: any) => {
             const key = job.company || 'Company';
-            if (!map.has(key)) map.set(key, { company: key, roles: [] as string[] });
+            if (!map.has(key)) map.set(key, { company: key, roles: [] });
             map.get(key)!.roles.push(job.title || 'Role');
             return map;
           }, new Map<string, { company: string; roles: string[] }>()).values()
-        )
+        ) as Array<{ company: string; roles: string[] }>)
           .filter((c) => c.company.toLowerCase().includes(companySearch.toLowerCase()))
           .sort((a, b) =>
             companySort === 'roles' ? b.roles.length - a.roles.length : a.company.localeCompare(b.company)
