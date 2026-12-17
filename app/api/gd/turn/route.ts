@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { createClient } from '@/utils/supabase/server';
 import { generatePrismJSON } from '@/lib/ai/claude';
 import { GDParticipant, GDTurn } from '@/types';
+import { detectCopiedOrInvalidContribution, type CoachEvaluation } from '@/lib/gd/topicPack';
 
 const TurnRequestSchema = z.object({
   sessionId: z.string(),
@@ -10,6 +11,7 @@ const TurnRequestSchema = z.object({
   studentContent: z.string().optional(),
   inputMethod: z.enum(['voice', 'text', 'system']).default('voice'),
   raisedHand: z.boolean().optional().default(false),
+  topicPack: z.any().optional(),
   recentTurns: z.array(z.object({
     speakerName: z.string(),
     speakerRole: z.enum(['moderator', 'human', 'bot']),
@@ -89,8 +91,49 @@ export async function POST(req: Request) {
     }
 
     // Case 2: Standard turn progression (Bot responds to student or peer)
-    // Determine which bot should speak (alternate or pick based on stance)
     const lastTurn = recentTurns[recentTurns.length - 1];
+    if (lastTurn && lastTurn.speakerRole === 'human') {
+      const lastMod = [...recentTurns].slice(0, -1).reverse().find((t) => t.speakerRole === 'moderator');
+      const { isEmpty, isCopied } = detectCopiedOrInvalidContribution(lastTurn.content, lastMod?.content || '');
+      if (isEmpty || isCopied) {
+        const redirectTurn: GDTurn = {
+          id: `turn-${currentTurnIndex}-${Date.now()}`,
+          sessionId,
+          speakerRole: 'moderator',
+          speakerName: moderator.name,
+          content: `${human.name}, could you share your own view on "${topic}"?`,
+          inputMethod: 'system',
+          turnIndex: currentTurnIndex,
+          timestampMs: Date.now(),
+        };
+        const coachEvaluation: CoachEvaluation = {
+          scores: {
+            contentRelevance: 2,
+            structureClarity: 2,
+            listening: 3,
+            initiative: 5,
+            articulation: 6,
+            courtesy: 8,
+          },
+          whatWorked: 'You stepped up to take the floor.',
+          improveNext: 'Share your own original perspective instead of repeating the moderator prompt.',
+          betterSample: `I believe ${topic.slice(0, 40)} requires balancing practical execution with fairness.`,
+          flags: {
+            offTopic: isEmpty,
+            copiedText: isCopied,
+            repeatedPoint: false,
+            interrupted: false,
+            monologue: false,
+            oneSided: false,
+          },
+        };
+        return NextResponse.json({
+          nextTurn: redirectTurn,
+          speaker: moderator,
+          coachEvaluation,
+        });
+      }
+    }
     let respondingBot = bots[0];
     if (lastTurn && lastTurn.speakerName === bots[0]?.name && bots[1]) {
       respondingBot = bots[1];

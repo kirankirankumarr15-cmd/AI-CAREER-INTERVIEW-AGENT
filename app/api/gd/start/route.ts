@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { createClient } from '@/utils/supabase/server';
 import { generatePrismJSON } from '@/lib/ai/claude';
 import { GDParticipant, GDTurn } from '@/types';
+import { GD_TOPIC_BANK, buildTopicPackForCustomTopic, type GDCategory } from '@/lib/gd/topicPack';
 
 const GD_TOPICS = [
   {
@@ -36,7 +37,8 @@ const GD_TOPICS = [
 ];
 
 const StartGDSchema = z.object({
-  topicIndex: z.number().int().min(0).max(10).optional(),
+  topicIndex: z.number().int().min(0).max(20).optional(),
+  category: z.enum(['Technology/AI', 'Business', 'Social issues', 'Current affairs', 'Abstract', 'Case study']).optional(),
   customTopic: z.string().max(300).optional(),
   studentName: z.string().min(1).max(100).default('Student'),
   durationMinutes: z.number().int().min(5).max(30).default(10),
@@ -50,9 +52,12 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Invalid parameters', details: parsed.error.flatten() }, { status: 400 });
     }
 
-    const { topicIndex = 0, customTopic, studentName, durationMinutes } = parsed.data;
+    const { topicIndex = 0, category, customTopic, studentName, durationMinutes } = parsed.data;
     const selectedPreset = GD_TOPICS[topicIndex % GD_TOPICS.length];
     const topicText = customTopic && customTopic.trim().length > 5 ? customTopic.trim() : selectedPreset.topic;
+    const matchedBank = GD_TOPIC_BANK.find((p) => p.topic === topicText || (category && p.category === category && !customTopic));
+    const topicPack = matchedBank || buildTopicPackForCustomTopic(topicText, (category as GDCategory) || 'Technology/AI');
+    const inviteHumanFirst = Math.random() < 0.5;
 
     const supabase = await createClient();
     const { data: { user } } = await supabase.auth.getUser();
@@ -115,7 +120,7 @@ Return ONLY valid JSON:
 }
 `;
 
-    let openingText = `Good morning candidates. Welcome to today's group discussion round on "${topicText}". In this round, we are evaluating substantive content, clear articulation, initiative, and respectful listening. Remember to build constructively on peer arguments rather than speaking over each other. You may raise your hand or take the floor. ${bot1.name}, would you like to initiate the discussion?`;
+    let openingText = `Good morning candidates. Welcome to today's group discussion on "${topicText}". We are evaluating content, clarity, initiative, and respectful listening. ${inviteHumanFirst ? `${studentName}, would you like to open the discussion with your perspective?` : `${bot1.name}, would you like to initiate the discussion?`}`;
 
     try {
       const gen = await Promise.race([
@@ -190,6 +195,7 @@ Return ONLY valid JSON:
           durationMinutes,
           participants,
           openingTurn,
+          topicPack,
         });
       }
     }
@@ -200,6 +206,7 @@ Return ONLY valid JSON:
       durationMinutes,
       participants,
       openingTurn,
+      topicPack,
     });
   } catch (err) {
     console.error('[GD Start API] Fatal error:', err);
