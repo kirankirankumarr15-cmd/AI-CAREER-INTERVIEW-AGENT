@@ -38,6 +38,10 @@ export default function ApplicationsPage() {
   const [hideSenior, setHideSenior] = useState(true);
   const [locationFilter, setLocationFilter] = useState<'all' | 'india' | 'remote'>('all');
   const [preparingJobId, setPreparingJobId] = useState<string | null>(null);
+  const [showAllCompaniesModal, setShowAllCompaniesModal] = useState(false);
+  const [companySearch, setCompanySearch] = useState('');
+  const [companySort, setCompanySort] = useState<'roles' | 'az'>('roles');
+  const [selectedCompanyFilter, setSelectedCompanyFilter] = useState<string | null>(null);
   const [applications, setApplications] = useState<any[]>([]);
   const [liveJobs, setLiveJobs] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
@@ -379,12 +383,13 @@ export default function ApplicationsPage() {
             </button>
           </div>
           <div className="flex justify-center">
-            <a
-              href="/jobs"
+            <button
+              type="button"
+              onClick={() => setShowAllCompaniesModal(true)}
               className="px-6 py-2 rounded-full border border-blue-500 text-blue-600 hover:bg-blue-50 text-xs font-bold transition-colors"
             >
               View all companies
-            </a>
+            </button>
           </div>
         </div>
       )}
@@ -548,6 +553,108 @@ export default function ApplicationsPage() {
           </form>
         </div>
       )}
+
+      {/* Company Directory Modal (inside dashboard layout) */}
+      {showAllCompaniesModal && (() => {
+        const grouped = Array.from(
+          liveJobs.reduce((map, job) => {
+            const key = job.company || 'Company';
+            if (!map.has(key)) map.set(key, { company: key, roles: [] as string[] });
+            map.get(key)!.roles.push(job.title || 'Role');
+            return map;
+          }, new Map<string, { company: string; roles: string[] }>()).values()
+        )
+          .filter((c) => c.company.toLowerCase().includes(companySearch.toLowerCase()))
+          .sort((a, b) =>
+            companySort === 'roles' ? b.roles.length - a.roles.length : a.company.localeCompare(b.company)
+          );
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="All Hiring Companies"
+            className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setShowAllCompaniesModal(false)}
+          >
+            <div
+              className="bg-white border border-slate-200 rounded-2xl max-w-4xl w-full max-h-[85vh] flex flex-col shadow-xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900">
+                    All Hiring Companies ({grouped.length})
+                  </h3>
+                  <p className="text-xs text-slate-500">Pick a company to filter live opportunities</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAllCompaniesModal(false)}
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"
+                  aria-label="Close company directory"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="px-6 py-3 border-b border-slate-100 flex flex-wrap gap-3">
+                <input
+                  value={companySearch}
+                  onChange={(e) => setCompanySearch(e.target.value)}
+                  placeholder="Search companies..."
+                  className="flex-1 min-w-[200px] rounded-xl border border-slate-200 px-3 py-1.5 text-xs text-slate-800"
+                />
+                <select
+                  value={companySort}
+                  onChange={(e) => setCompanySort(e.target.value as 'roles' | 'az')}
+                  className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-700"
+                >
+                  <option value="roles">Most roles first</option>
+                  <option value="az">A–Z</option>
+                </select>
+              </div>
+              <div className="p-6 overflow-y-auto grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {grouped.length === 0 ? (
+                  <p className="col-span-full text-center text-xs text-slate-500 py-8">
+                    No companies match your search.
+                  </p>
+                ) : (
+                  grouped.map((c) => (
+                    <div key={c.company} className="border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <div className="w-8 h-8 rounded-lg bg-blue-600 text-white font-black text-xs flex items-center justify-center shrink-0">
+                            {c.company.slice(0, 2).toUpperCase()}
+                          </div>
+                          <div>
+                            <div className="text-xs font-extrabold text-slate-900">{c.company}</div>
+                            <div className="text-[11px] text-slate-500">{c.roles.length} live roles</div>
+                          </div>
+                        </div>
+                        <ul className="mt-2 text-[11px] text-slate-600 list-disc pl-4 space-y-0.5">
+                          {c.roles.slice(0, 2).map((r, i) => (
+                            <li key={i} className="truncate">{r}</li>
+                          ))}
+                        </ul>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedCompanyFilter(c.company);
+                          setShowAllCompaniesModal(false);
+                        }}
+                        className="w-full py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold"
+                      >
+                        View jobs
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
