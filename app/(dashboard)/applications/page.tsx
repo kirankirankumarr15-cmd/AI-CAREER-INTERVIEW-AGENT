@@ -429,16 +429,17 @@ export default function ApplicationsPage() {
                   >
                     Prepare
                   </button>
-                  {job.applyUrl && (
-                    <a
-                      href={job.applyUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1"
-                    >
-                      Apply Now <ExternalLink className="h-3 w-3" />
-                    </a>
-                  )}
+                  <a
+                    href={
+                      job.applyUrl ||
+                      `https://www.google.com/search?q=${encodeURIComponent(`${job.company} ${job.title} apply`)}`
+                    }
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                  >
+                    Apply Now <ExternalLink className="h-3 w-3" />
+                  </a>
                 </div>
               </div>
             ))}
