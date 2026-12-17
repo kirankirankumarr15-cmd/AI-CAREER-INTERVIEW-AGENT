@@ -15,6 +15,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
+import { getAuthenticatedUser } from '@/lib/auth/serverAuth';
 import { z } from 'zod';
 import { runDeterministicATSAnalysis } from '@/lib/resume/ats-engine';
 import { evaluateResume34 } from '@/lib/resume/ats-evaluator-34';
@@ -34,9 +35,11 @@ const AnalyzeRequestSchema = z.object({
 export async function POST(req: NextRequest) {
   try {
     const supabase = await createClient();
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
+    const authUser = await getAuthenticatedUser();
+    const { data: { user: sbUser } } = await supabase.auth.getUser();
+    const user = sbUser || (authUser ? { id: authUser.id, email: authUser.email } : null);
 
-    if (authError || !user) {
+    if (!user) {
       return NextResponse.json({ error: 'Unauthenticated. Please sign in.' }, { status: 401 });
     }
 
