@@ -19,6 +19,7 @@ export default function LoginPage() {
   const [activeTab, setActiveTab] = useState<Tab>('STUDENT');
   const [staffRole, setStaffRole] = useState<'faculty' | 'admin' | 'tpo'>('faculty');
   const [rememberMe, setRememberMe] = useState(true);
+  const [facultyConsent, setFacultyConsent] = useState(true);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -385,6 +386,21 @@ export default function LoginPage() {
               <span>Remember me on this device</span>
             </label>
 
+            {activeTab === 'STUDENT' && (
+              <label className="flex items-start gap-2 text-[11px] text-slate-500 dark:text-slate-400 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={facultyConsent}
+                  onChange={(e) => setFacultyConsent(e.target.checked)}
+                  required
+                  className="mt-0.5 rounded text-blue-600 focus:ring-blue-500"
+                />
+                <span>
+                  Your faculty can see your login status, practice activity and scores in PRISM.
+                </span>
+              </label>
+            )}
+
             <motion.button
               whileHover={{ scale: loading ? 1 : 1.01 }}
               whileTap={{ scale: loading ? 1 : 0.98 }}
@@ -405,6 +421,28 @@ export default function LoginPage() {
                 `Sign In as ${activeTab === 'HOD' ? staffRole.toUpperCase() : 'Student'}`
               )}
             </motion.button>
+
+            {activeTab === 'STUDENT' && (
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!facultyConsent) {
+                    setErrorMsg('Please accept the faculty visibility consent to continue.');
+                    return;
+                  }
+                  setLoading(true);
+                  await supabase.auth.signInWithOAuth({
+                    provider: 'google',
+                    options: {
+                      redirectTo: `${window.location.origin}/auth/callback`,
+                    },
+                  });
+                }}
+                className="w-full py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+              >
+                <span>Continue with Google (Gmail)</span>
+              </button>
+            )}
           </form>
 
           {/* Footer Signup Link */}

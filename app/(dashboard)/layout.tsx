@@ -6,6 +6,7 @@ import { Sidebar } from '@/components/layout/Sidebar';
 import { TopBar } from '@/components/layout/TopBar';
 import { CareerChat } from '@/components/chat/CareerChat';
 import { GlobalShortcuts } from '@/components/common/GlobalShortcuts';
+import { StudentHeartbeat } from '@/components/layout/StudentHeartbeat';
 import { DatabaseStatusBanner } from '@/components/ui/DatabaseStatusBanner';
 import { PageTransition } from '@/components/ui/PageTransition';
 import { useProfileStore } from '@/store/useProfileStore';
@@ -28,6 +29,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   if (isInterviewRoom) {
     return (
       <div className="min-h-screen bg-slate-950 text-white font-sans antialiased">
+        <StudentHeartbeat />
         {children}
         <GlobalShortcuts />
       </div>
