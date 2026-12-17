@@ -1,6 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { useProfileStore } from '@/store/useProfileStore';
+import { rankAndFilterJobs } from '@/lib/jobs/relevance';
 import {
   CheckCircle2,
   ShieldCheck,
@@ -30,6 +33,11 @@ const ALL_STATUSES = [
 ] as const;
 
 export default function ApplicationsPage() {
+  const router = useRouter();
+  const { profile, skills } = useProfileStore();
+  const [hideSenior, setHideSenior] = useState(true);
+  const [locationFilter, setLocationFilter] = useState<'all' | 'india' | 'remote'>('all');
+  const [preparingJobId, setPreparingJobId] = useState<string | null>(null);
   const [applications, setApplications] = useState<any[]>([]);
   const [liveJobs, setLiveJobs] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
