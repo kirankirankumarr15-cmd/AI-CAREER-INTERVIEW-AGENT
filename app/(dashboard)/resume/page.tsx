@@ -905,8 +905,8 @@ export default function ResumePage() {
           plainTextContent ||
           [
             profile.fullName || '',
-            [profile.email, profile.phone, profile.linkedinUrl, profile.githubUrl].filter(Boolean).join(' | '),
-            summaryText ? `SUMMARY\n${summaryText}` : '',
+            [profile.email, profile.phone, profile.linkedInUrl, profile.githubUrl].filter(Boolean).join(' | '),
+            (profile as any).summary ? `SUMMARY\n${(profile as any).summary}` : '',
             education.length > 0
               ? `EDUCATION\n${education.map((e: any) => `${e.degree} - ${e.institution} (${e.year || ''}) ${e.cgpa ? `CGPA: ${e.cgpa}` : ''}`).join('\n')}`
               : '',
