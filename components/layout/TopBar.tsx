@@ -170,7 +170,7 @@ export function TopBar({ onMobileMenuToggle }: TopBarProps) {
 
         {/* Direct Apply for Jobs Top Bar Link */}
         <Link
-          href="/applications"
+          href="/applications#live-jobs"
           className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/50 dark:hover:bg-blue-900/60 border border-blue-200 dark:border-blue-800 text-xs font-bold text-blue-700 dark:text-blue-300 transition-colors"
         >
           Apply for Jobs
