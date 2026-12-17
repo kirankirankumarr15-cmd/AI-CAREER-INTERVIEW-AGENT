@@ -73,7 +73,9 @@ export default function ApplicationsPage() {
       if (jobsRes.ok) {
         const jData = await jobsRes.json();
         const cached = jData.jobs || [];
-        if (cached.length > 0) {
+        const lastFetched = Number(localStorage.getItem('careerpilot_jobs_last_fetched_at') || '0');
+        const isStale12h = Date.now() - lastFetched > 12 * 60 * 60 * 1000;
+        if (cached.length > 0 && !isStale12h) {
           setLiveJobs(cached.slice(0, 12));
         } else {
           const discoverRes = await fetch('/api/jobs/discover', {
@@ -84,6 +86,9 @@ export default function ApplicationsPage() {
           if (discoverRes.ok) {
             const dData = await discoverRes.json();
             setLiveJobs((dData.jobs || []).slice(0, 12));
+            localStorage.setItem('careerpilot_jobs_last_fetched_at', String(Date.now()));
+          } else if (cached.length > 0) {
+            setLiveJobs(cached.slice(0, 12));
           }
         }
       }
