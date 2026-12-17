@@ -164,6 +164,7 @@ export default function AtsAnalyzerPage() {
     if (file.type.startsWith('image/')) {
       const url = URL.createObjectURL(file);
       setUploadedImageUrl(url);
+      setAnalysisError('This looks like an image. Upload a text-based PDF/DOCX for faster, more accurate results.');
       setUploadedResumeText(
         `${profile.fullName || 'Candidate'}\nTarget: ${profile.targetRole || 'Developer'}\nUploaded image resume: ${file.name}\n${buildProfileResumeText()}`
       );
@@ -220,11 +221,14 @@ export default function AtsAnalyzerPage() {
 
     setAnalysisError(null);
     setIsAnalyzing(true);
-    setAnalyzingStep('Extracting requirements & parsing keywords...');
+    setAnalyzingStep('Reading resume & matching keywords...');
+
+    const stepTimer1 = setTimeout(() => setAnalyzingStep('Scoring 34-point ATS rubric...'), 1500);
+    const stepTimer2 = setTimeout(() => setAnalyzingStep('Writing suggestions...'), 3500);
 
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 28000);
+      const timeoutId = setTimeout(() => controller.abort(), 45000);
       const res = await fetch('/api/resume/analyze', {
         method: 'POST',
         credentials: 'same-origin',
@@ -263,6 +267,8 @@ export default function AtsAnalyzerPage() {
     } catch (err: any) {
       setAnalysisError(err?.name === 'AbortError' ? 'Analysis timed out after 28s. Please retry.' : (err.message || 'Analysis failed'));
     } finally {
+      clearTimeout(stepTimer1);
+      clearTimeout(stepTimer2);
       setIsAnalyzing(false);
       setAnalyzingStep('');
     }
