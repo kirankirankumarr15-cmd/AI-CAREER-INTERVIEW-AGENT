@@ -44,6 +44,10 @@ function CompanyLogo({ company, index }: { company: TopCompany; index: number })
       src={logoUrl}
       alt={`${company.name} logo`}
       className="h-12 max-h-12 w-auto object-contain rounded-lg"
+      onLoad={(e) => {
+        // Google returns a 16x16 generic globe when no favicon exists
+        if (e.currentTarget.naturalWidth <= 16) setFailed(true);
+      }}
       onError={() => setFailed(true)}
     />
   );

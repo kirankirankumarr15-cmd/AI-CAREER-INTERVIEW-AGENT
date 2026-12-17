@@ -56,6 +56,7 @@ export default function JobsPage() {
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('Software Developer');
   const [selectedCompany, setSelectedCompany] = useState<string | null>(null);
+  const [selectedCompanyCareersUrl, setSelectedCompanyCareersUrl] = useState<string | null>(null);
   const [loadingCompany, setLoadingCompany] = useState<string | null>(null);
   const [companyTab, setCompanyTab] = useState<'all' | 'saved'>('all');
   const [savedCompanies, setSavedCompanies] = useState<string[]>([]);
@@ -124,28 +125,21 @@ export default function JobsPage() {
 
   async function handleSelectCompany(companyName: string) {
     setSelectedCompany(companyName);
+    setSelectedCompanyCareersUrl(null);
     setLoadingCompany(companyName);
     setLoading(true);
     setError(null);
     setNotice(null);
     try {
       const targetRole = studentPayload.targetRoles[0] || searchQuery || 'Software Developer';
-      const res = await fetch('/api/jobs/discover', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          query: `${companyName} ${targetRole}`,
-          locations: studentPayload.preferredLocations,
-          maxResults: 40,
-          student: studentPayload,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Discovery failed');
-      const allJobs: JobItem[] = data.jobs || [];
-      const companyMatches = allJobs.filter((j) =>
-        (j.company || '').toLowerCase().includes(companyName.toLowerCase())
+      const res = await fetch(
+        `/api/jobs/company?company=${encodeURIComponent(companyName)}&role=${encodeURIComponent(targetRole)}`,
+        { cache: 'no-store' }
       );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Company job lookup failed');
+      const companyMatches: JobItem[] = data.jobs || [];
+      setSelectedCompanyCareersUrl(data.careersUrl || null);
       setJobs(companyMatches);
       setActiveJobId(companyMatches[0]?.id ?? null);
       if (companyMatches.length > 0) {
@@ -329,9 +323,19 @@ export default function JobsPage() {
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
             {selectedCompany
-              ? 'Try another company from the carousel above, or click "Discover Live Jobs" to browse all openings.'
+              ? 'Try another company from the carousel above, or open their official careers page directly.'
               : 'Click "Discover Live Jobs" or "Run AI Placement Agent" above to fetch real opportunities from Greenhouse, Lever, Remotive, and Arbeitnow and match them against your verified profile.'}
           </p>
+          {selectedCompany && selectedCompanyCareersUrl && (
+            <a
+              href={selectedCompanyCareersUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
+            >
+              Open {selectedCompany} careers page <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          )}
         </div>
       ) : (
         <div className="space-y-6">
