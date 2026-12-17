@@ -105,6 +105,20 @@ export default function ApplicationsPage() {
     load();
   }, [load]);
 
+  useEffect(() => {
+    if (!profile.targetRole) return;
+    fetch('/api/jobs/discover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: profile.targetRole, maxResults: 20 }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.jobs) setLiveJobs(d.jobs.slice(0, 12));
+      })
+      .catch(() => {});
+  }, [profile.targetRole]);
+
   async function updateStatus(id: string, status: string) {
     const res = await fetch('/api/applications', {
       method: 'PATCH',
