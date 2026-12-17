@@ -24,8 +24,10 @@ import { extractJDRequirements, computeJDHash, generateVerifiedProfileSummary } 
 export const dynamic = 'force-dynamic';
 
 const AnalyzeRequestSchema = z.object({
-  resumeText: z.string().min(50, 'Resume text must be at least 50 characters').max(30000),
-  jdText: z.string().min(30, 'Job description must be at least 30 characters').max(30000),
+  resumeText: z.string().min(10, 'Resume text must be at least 10 characters').max(30000),
+  jdText: z.string().min(3, 'Job description must be at least 3 characters').max(30000).optional(),
+  jobDescription: z.string().min(3).max(30000).optional(),
+  targetRole: z.string().max(200).optional(),
   resumeVersionId: z.string().uuid().optional(),
   jobId: z.string().uuid().optional(),
   isSingleColumn: z.boolean().optional().default(true),
@@ -44,16 +46,31 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const parsed = AnalyzeRequestSchema.safeParse(body);
+    const normalizedBody = {
+      ...body,
+      jdText: body?.jdText || body?.jobDescription || '',
+    };
+    const parsed = AnalyzeRequestSchema.safeParse(normalizedBody);
 
-    if (!parsed.success) {
+    if (!parsed.success || !normalizedBody.jdText.trim()) {
+      const issues = parsed.success
+        ? [{ field: 'jdText', message: 'Job description is required.' }]
+        : parsed.error.issues.map((i) => ({
+            field: i.path.join('.') || 'payload',
+            message: i.message,
+          }));
+      console.warn('[/api/resume/analyze] Validation failed on fields:', issues.map((i) => i.field));
       return NextResponse.json(
-        { error: 'Invalid input payload', details: parsed.error.flatten() },
+        {
+          error: issues[0]?.message || 'Invalid input payload',
+          fields: issues,
+        },
         { status: 400 }
       );
     }
 
-    const { resumeText, jdText, resumeVersionId, jobId, isSingleColumn, hasNoTables } = parsed.data;
+    const jdText = parsed.data.jdText || parsed.data.jobDescription || '';
+    const { resumeText, resumeVersionId, jobId, isSingleColumn, hasNoTables } = parsed.data;
 
     // 1. Extract requirements (cached by JD hash)
     const requirements = await extractJDRequirements(jdText, supabase);

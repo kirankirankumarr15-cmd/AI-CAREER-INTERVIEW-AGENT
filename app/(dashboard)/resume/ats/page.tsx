@@ -54,6 +54,7 @@ export default function AtsAnalyzerPage() {
   // Analysis & View state
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analyzingStep, setAnalyzingStep] = useState<string>('');
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [analysisResult, setAnalysisResult] = useState<ATSAnalysisResult | null>(null);
   const [rubricResult, setRubricResult] = useState<ATS34EvaluationReport | null>(null);
   const [activeTab, setActiveTab] = useState<'overview' | 'rubric34' | 'keywords' | 'bullet_improver' | 'tailoring' | 'sections' | 'issues'>('overview');
@@ -159,24 +160,33 @@ export default function AtsAnalyzerPage() {
     if (!file) return;
 
     setUploadedFileName(file.name);
+    setAnalysisError(null);
     if (file.type.startsWith('image/')) {
       const url = URL.createObjectURL(file);
       setUploadedImageUrl(url);
+      setUploadedResumeText(
+        `${profile.fullName || 'Candidate'}\nTarget: ${profile.targetRole || 'Developer'}\nUploaded image resume: ${file.name}\n${buildProfileResumeText()}`
+      );
+      return;
     } else {
       setUploadedImageUrl(null);
     }
     try {
-      if (file.type === 'text/plain') {
-        const text = await file.text();
-        setUploadedResumeText(text);
-      } else {
-        // Fallback representation for non-text
-        setUploadedResumeText(
-          `${profile.fullName || 'Candidate'}\nTarget: ${profile.targetRole || 'Developer'}\nUploaded file: ${file.name}\n${buildProfileResumeText()}`
-        );
+      const formData = new FormData();
+      formData.append('file', file);
+      const extractRes = await fetch('/api/resume/extract', {
+        method: 'POST',
+        credentials: 'same-origin',
+        body: formData,
+      });
+      const extractData = await extractRes.json();
+      if (!extractRes.ok) {
+        setAnalysisError(extractData.error || 'Could not read text from this file.');
+        return;
       }
+      setUploadedResumeText(extractData.text || '');
     } catch {
-      alert('Could not parse file. Please upload a plain text or PDF resume.');
+      setAnalysisError('Could not read text from this PDF. Try a text-based PDF, DOCX, or paste your resume.');
     }
   };
 
@@ -208,6 +218,7 @@ export default function AtsAnalyzerPage() {
       return;
     }
 
+    setAnalysisError(null);
     setIsAnalyzing(true);
     setAnalyzingStep('Extracting requirements & parsing keywords...');
 
@@ -216,11 +227,14 @@ export default function AtsAnalyzerPage() {
       const timeoutId = setTimeout(() => controller.abort(), 28000);
       const res = await fetch('/api/resume/analyze', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
           resumeText,
           jdText,
+          jobDescription: jdText,
+          targetRole: profile.targetRole || 'Software Developer',
           resumeVersionId: resumeSource === 'version' ? selectedVersionId : undefined,
           jobId: jdSource === 'job' ? selectedJobId : undefined,
           isSingleColumn: true,
@@ -229,9 +243,15 @@ export default function AtsAnalyzerPage() {
       });
       clearTimeout(timeoutId);
 
+      if (res.status === 401) {
+        router.push('/login?message=Please+sign+in+to+run+ATS+analysis');
+        return;
+      }
+
       if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || 'Analysis failed');
+        const err = await res.json().catch(() => ({}));
+        const fieldMsg = Array.isArray(err.fields) && err.fields[0]?.message ? err.fields[0].message : err.error;
+        throw new Error(fieldMsg || 'Analysis failed');
       }
 
       const data = await res.json();
@@ -241,7 +261,7 @@ export default function AtsAnalyzerPage() {
       }
       setActiveTab('rubric34');
     } catch (err: any) {
-      alert(`Analysis error: ${err.message}`);
+      setAnalysisError(err?.name === 'AbortError' ? 'Analysis timed out after 28s. Please retry.' : (err.message || 'Analysis failed'));
     } finally {
       setIsAnalyzing(false);
       setAnalyzingStep('');
@@ -537,9 +557,22 @@ export default function AtsAnalyzerPage() {
               </div>
             )}
 
+            {jdSource === 'paste' && customJdText.trim().length > 0 && customJdText.trim().length < 40 && (
+              <p className="text-[11px] text-amber-600 font-medium">
+                Paste the full job description for better results.
+              </p>
+            )}
+
+            {analysisError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700 font-semibold flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>{analysisError}</span>
+              </div>
+            )}
+
             <button
               onClick={handleAnalyze}
-              disabled={isAnalyzing}
+              disabled={isAnalyzing || (jdSource === 'paste' && !customJdText.trim()) || (jdSource === 'job' && !selectedJobId)}
               className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md shadow-blue-600/20 transition-all active:scale-98 disabled:opacity-50"
             >
               {isAnalyzing ? (
