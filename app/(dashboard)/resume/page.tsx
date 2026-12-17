@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { useProfileStore } from '@/store/useProfileStore';
+import { AtsParserModal } from '@/components/resume/AtsParserModal';
 import { createClient } from '@/utils/supabase/client';
 import {
   Printer,
@@ -898,51 +899,30 @@ export default function ResumePage() {
       {/* ────────────────────────────────────────────────────────── */}
       {/* PLAIN TEXT / WHAT ATS SEES MODAL                           */}
       {/* ────────────────────────────────────────────────────────── */}
-      {plainTextPreviewOpen && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl border border-slate-200 p-7 max-w-2xl w-full shadow-2xl space-y-4 max-h-[85vh] flex flex-col animate-scaleUp">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2 text-slate-900 font-black text-sm uppercase tracking-wider">
-                <FileText className="h-5 w-5 text-blue-600" />
-                <span>What an ATS Parser Extracts</span>
-              </div>
-              <button
-                onClick={() => setPlainTextPreviewOpen(false)}
-                className="text-slate-400 hover:text-slate-700 text-xs font-bold"
-              >
-                ✕
-              </button>
-            </div>
-
-            <p className="text-xs text-slate-500">
-              Applicant Tracking Systems (Taleo, Workday, Greenhouse) strip out colors, graphics, and tables. Here is the raw plain-text stream your resume produces:
-            </p>
-
-            <pre className="flex-1 overflow-y-auto p-4 rounded-xl bg-slate-900 text-slate-200 font-mono text-[11px] leading-relaxed whitespace-pre-wrap select-all">
-              {plainTextContent || 'Loading plain-text extraction...'}
-            </pre>
-
-            <div className="flex justify-between items-center pt-2">
-              <button
-                onClick={() => {
-                  navigator.clipboard.writeText(plainTextContent);
-                  alert('Copied ATS plain text to clipboard!');
-                }}
-                className="text-xs font-bold text-blue-700 hover:underline flex items-center gap-1"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                <span>Copy Plain Text</span>
-              </button>
-              <button
-                onClick={() => setPlainTextPreviewOpen(false)}
-                className="px-4 py-2 rounded-xl bg-blue-600 text-white font-bold text-xs"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <AtsParserModal
+        open={plainTextPreviewOpen}
+        plainText={
+          plainTextContent ||
+          [
+            profile.fullName || '',
+            [profile.email, profile.phone, profile.linkedinUrl, profile.githubUrl].filter(Boolean).join(' | '),
+            summaryText ? `SUMMARY\n${summaryText}` : '',
+            education.length > 0
+              ? `EDUCATION\n${education.map((e: any) => `${e.degree} - ${e.institution} (${e.year || ''}) ${e.cgpa ? `CGPA: ${e.cgpa}` : ''}`).join('\n')}`
+              : '',
+            skills.length > 0 ? `SKILLS\n${skills.map((s: any) => s.name).join(', ')}` : '',
+            projects.length > 0
+              ? `PROJECTS\n${projects.map((p: any) => `${p.title} (${(p.techStack || []).join(', ')})\n${p.description || ''}`).join('\n\n')}`
+              : '',
+            experiences.length > 0
+              ? `EXPERIENCE\n${experiences.map((ex: any) => `${ex.role} at ${ex.company} (${ex.duration || ''})\n${ex.description || ''}`).join('\n\n')}`
+              : '',
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+        }
+        onClose={() => setPlainTextPreviewOpen(false)}
+      />
     </div>
   );
 }
