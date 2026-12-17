@@ -123,7 +123,7 @@ export async function POST(req: NextRequest) {
 
     // 2. Run deterministic ATS scoring engine & 34-checkpoint rubric
     const tAts0 = Date.now();
-    const analysis = runDeterministicATSAnalysis(resumeText, requirements, {
+    const analysis = runDeterministicATSAnalysis(resumeText, requirements as any, {
       isSingleColumn,
       hasNoTables,
     });
