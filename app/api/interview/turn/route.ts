@@ -30,6 +30,9 @@ import { getStudentLongTermMemory } from '@/lib/ai/studentMemory';
 import { getQuestionsForTrack } from '@/lib/interview/questionBank';
 import { computeVoiceMetrics } from '@/lib/interview/agentPrompts';
 
+export const runtime = 'nodejs';
+export const maxDuration = 30;
+
 const dailyTurnCounter = new Map<string, { day: string; count: number }>();
 const MAX_DAILY_TURNS = 250;
 

@@ -21,6 +21,9 @@ import { computeGreeting } from '@/lib/ai/dialog-manager';
 import { buildKnowledgeContext, retrieveKnowledge } from '@/lib/rag/knowledgeBase';
 import type { InterviewType, InterviewDifficulty, InterviewMode } from '@/types';
 
+export const runtime = 'nodejs';
+export const maxDuration = 30;
+
 const StartSchema = z.object({
   targetRole:       z.string().min(1).max(200),
   interviewType:    z.enum(['Technical','HR','Behavioral','DSA','Project','Full Interview','Company Simulation']),
