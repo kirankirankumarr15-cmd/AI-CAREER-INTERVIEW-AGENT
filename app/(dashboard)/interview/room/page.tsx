@@ -1255,6 +1255,7 @@ export default function InterviewRoomPage() {
               <div className="w-full max-w-[460px] h-[270px] sm:h-[300px]">
                 <HumanInterviewer
                   videoUrl={didVideoUrl}
+                  spokenText={lastQuestion}
                   onVideoEnded={() => setDidVideoUrl(null)}
                   visualState={
                     isAiSpeaking

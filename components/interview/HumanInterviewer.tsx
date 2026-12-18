@@ -1,8 +1,13 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Mic, Volume2, Loader2, Sparkles } from 'lucide-react';
+import {
+  buildVisemeTimeline,
+  getVisemeAtTime,
+  type RhubarbViseme,
+} from '@/lib/speech/viseme-timeline';
 
 export type InterviewerVisualState = 'STARTING' | 'SPEAKING' | 'LISTENING' | 'THINKING' | 'IDLE' | 'COMPLETED';
 
@@ -12,8 +17,24 @@ interface HumanInterviewerProps {
   interviewerRole?: string;
   avatarSrc?: string;
   videoUrl?: string | null;
+  spokenText?: string;
   onVideoEnded?: () => void;
 }
+
+const VISEME_SHAPES: Record<
+  RhubarbViseme,
+  { width: string; height: string; borderRadius: string; opacity: number }
+> = {
+  X: { width: '5.5%', height: '0.6%', borderRadius: '9999px', opacity: 0.12 },
+  A: { width: '5.8%', height: '0.7%', borderRadius: '9999px', opacity: 0.28 },
+  B: { width: '6.2%', height: '1.3%', borderRadius: '9999px', opacity: 0.34 },
+  C: { width: '6.4%', height: '1.9%', borderRadius: '45%', opacity: 0.42 },
+  D: { width: '6.0%', height: '2.7%', borderRadius: '50%', opacity: 0.52 },
+  E: { width: '4.6%', height: '2.2%', borderRadius: '50%', opacity: 0.48 },
+  F: { width: '3.6%', height: '1.8%', borderRadius: '50%', opacity: 0.46 },
+  G: { width: '6.0%', height: '1.1%', borderRadius: '35%', opacity: 0.36 },
+  H: { width: '6.6%', height: '1.6%', borderRadius: '40%', opacity: 0.4 },
+};
 
 export function HumanInterviewer({
   visualState,
@@ -21,14 +42,47 @@ export function HumanInterviewer({
   interviewerRole = 'Senior Technical & HR Panelist',
   avatarSrc = 'https://create-images-results.d-id.com/DefaultPresenters/Noelle_f/image.jpeg',
   videoUrl,
+  spokenText = '',
   onVideoEnded,
 }: HumanInterviewerProps) {
   const [isBlinking, setIsBlinking] = useState(false);
   const [imgError, setImgError] = useState(false);
+  const [activeViseme, setActiveViseme] = useState<RhubarbViseme>('X');
 
   const isSpeaking = visualState === 'SPEAKING';
   const isListening = visualState === 'LISTENING';
   const isThinking = visualState === 'THINKING';
+
+  const visemeTimeline = useMemo(() => buildVisemeTimeline(spokenText), [spokenText]);
+
+  // Audio-timestamp synchronized viseme playback
+  useEffect(() => {
+    if (!isSpeaking || videoUrl || visemeTimeline.length === 0) {
+      setActiveViseme('X');
+      return;
+    }
+
+    let rafId = 0;
+    const startTime = performance.now();
+
+    const tick = (now: number) => {
+      const elapsed = now - startTime;
+      const nextViseme = getVisemeAtTime(visemeTimeline, elapsed);
+      setActiveViseme(nextViseme);
+      const lastCue = visemeTimeline[visemeTimeline.length - 1];
+      if (lastCue && elapsed < lastCue.timeMs + lastCue.durationMs) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        setActiveViseme('X');
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(rafId);
+      setActiveViseme('X');
+    };
+  }, [isSpeaking, videoUrl, visemeTimeline]);
 
   // Natural periodic eye blinking (every 3.2s - 5.2s)
   useEffect(() => {
@@ -157,16 +211,17 @@ export function HumanInterviewer({
           />
         )}
 
-        {/* Subtle Speech-Driven Mouth/Chin Micro-Pulse */}
-        {isSpeaking && !imgError && (
-          <motion.div
+        {/* Viseme-Synchronized Mouth Shape Overlay (stops cleanly on listening/idle) */}
+        {isSpeaking && !videoUrl && !imgError && (
+          <div
             aria-hidden="true"
-            animate={{
-              scaleY: [0.6, 1.4, 0.8, 1.6, 0.7],
-              opacity: [0.15, 0.35, 0.2, 0.38, 0.15],
+            style={{
+              width: VISEME_SHAPES[activeViseme].width,
+              height: VISEME_SHAPES[activeViseme].height,
+              borderRadius: VISEME_SHAPES[activeViseme].borderRadius,
+              opacity: VISEME_SHAPES[activeViseme].opacity,
             }}
-            transition={{ repeat: Infinity, duration: 0.42, ease: 'easeInOut' }}
-            className="absolute top-[43%] left-[47%] w-[6%] h-[2.2%] rounded-full bg-rose-950/50 blur-[2px] pointer-events-none"
+            className="absolute top-[43.5%] left-[47%] bg-rose-950/80 blur-[1px] pointer-events-none transition-all duration-75"
           />
         )}
       </motion.div>
