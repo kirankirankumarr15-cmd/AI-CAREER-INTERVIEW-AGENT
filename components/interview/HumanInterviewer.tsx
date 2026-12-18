@@ -40,7 +40,7 @@ export function HumanInterviewer({
   visualState,
   interviewerName = 'AI Interviewer',
   interviewerRole = 'Senior Technical & HR Panelist',
-  avatarSrc = 'https://create-images-results.d-id.com/DefaultPresenters/Noelle_f/image.jpeg',
+  avatarSrc = '/images/interviewer-female.jpg',
   videoUrl,
   spokenText = '',
   onVideoEnded,
@@ -207,7 +207,7 @@ export function HumanInterviewer({
         {isBlinking && !imgError && (
           <div
             aria-hidden="true"
-            className="absolute top-[28%] left-[42%] w-[16%] h-[4%] rounded-full bg-black/25 blur-[2px] pointer-events-none transition-opacity duration-75"
+            className="absolute top-[28.5%] left-[44%] w-[12%] h-[3.5%] rounded-full bg-black/25 blur-[2px] pointer-events-none transition-opacity duration-75"
           />
         )}
 
@@ -221,7 +221,7 @@ export function HumanInterviewer({
               borderRadius: VISEME_SHAPES[activeViseme].borderRadius,
               opacity: VISEME_SHAPES[activeViseme].opacity,
             }}
-            className="absolute top-[43.5%] left-[47%] bg-rose-950/80 blur-[1px] pointer-events-none transition-all duration-75"
+            className="absolute top-[38.5%] left-[47.5%] bg-rose-950/80 blur-[1px] pointer-events-none transition-all duration-75"
           />
         )}
       </motion.div>
