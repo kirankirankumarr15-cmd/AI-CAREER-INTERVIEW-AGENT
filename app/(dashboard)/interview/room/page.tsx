@@ -133,6 +133,33 @@ export default function InterviewRoomPage() {
   const [questionSeconds, setQuestionSeconds] = useState(0);
   const [lastQuestionId, setLastQuestionId] = useState<string | null>(null);
   const [lastQuestion, setLastQuestion] = useState('');
+  const [didVideoUrl, setDidVideoUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!lastQuestion) {
+      setDidVideoUrl(null);
+      return;
+    }
+    let cancelled = false;
+    setDidVideoUrl(null);
+    fetch('/api/interview/did-talk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: lastQuestion }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && d?.videoUrl) {
+          setDidVideoUrl(d.videoUrl);
+        }
+      })
+      .catch(() => {
+        // Fallback to animated portrait + TTS
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lastQuestion]);
   const [lastQuestionCategory, setLastQuestionCategory] = useState('Introduction');
   const [isComplete, setIsComplete] = useState(false);
 
@@ -1227,6 +1254,8 @@ export default function InterviewRoomPage() {
               {/* Outer Pulsing Waveform Ring */}
               <div className="w-full max-w-[460px] h-[270px] sm:h-[300px]">
                 <HumanInterviewer
+                  videoUrl={didVideoUrl}
+                  onVideoEnded={() => setDidVideoUrl(null)}
                   visualState={
                     isAiSpeaking
                       ? 'SPEAKING'

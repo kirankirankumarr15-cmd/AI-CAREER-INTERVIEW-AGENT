@@ -11,13 +11,17 @@ interface HumanInterviewerProps {
   interviewerName?: string;
   interviewerRole?: string;
   avatarSrc?: string;
+  videoUrl?: string | null;
+  onVideoEnded?: () => void;
 }
 
 export function HumanInterviewer({
   visualState,
   interviewerName = 'AI Interviewer',
   interviewerRole = 'Senior Technical & HR Panelist',
-  avatarSrc = '/images/interviewer-female.png',
+  avatarSrc = 'https://create-images-results.d-id.com/DefaultPresenters/Noelle_f/image.jpeg',
+  videoUrl,
+  onVideoEnded,
 }: HumanInterviewerProps) {
   const [isBlinking, setIsBlinking] = useState(false);
   const [imgError, setImgError] = useState(false);
@@ -120,7 +124,16 @@ export function HumanInterviewer({
         }}
         className="relative w-full h-full flex items-center justify-center bg-slate-900"
       >
-        {!imgError ? (
+        {videoUrl ? (
+          <video
+            key={videoUrl}
+            src={videoUrl}
+            autoPlay
+            playsInline
+            onEnded={onVideoEnded}
+            className="w-full h-full object-cover object-top"
+          />
+        ) : !imgError ? (
           <img
             src={avatarSrc}
             alt={interviewerName}
