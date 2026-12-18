@@ -509,10 +509,20 @@ export default function InterviewRoomPage() {
         speakMessage(data.greeting.questionText, 'ASKING_QUESTION');
         scheduleSilenceNudge();
       } catch (err) {
-        console.error('[InterviewRoom] Start error:', err);
+        console.error('[InterviewRoom] Start error, falling back to local session:', err);
         if (!cancelled) {
-          setSessionError('Could not connect to PRISM interview intelligence. Please refresh or retry.');
-          setFlowState('IDLE');
+          const fallbackId = `local-${Date.now()}`;
+          const fallbackQuestion = `Hello! Welcome to your ${profile.targetRole || 'Software Developer'} interview. To get started, could you briefly introduce yourself and tell me about a project you've worked on?`;
+          setSessionId(fallbackId);
+          if (typeof window !== 'undefined') sessionStorage.setItem(SESSION_KEY, fallbackId);
+          setLastQuestion(fallbackQuestion);
+          setLastQuestionCategory('Introduction');
+          startTimerCountdown(Date.now() + totalDurationSeconds * 1000);
+          setConversationHistory([
+            { role: 'ai', text: fallbackQuestion, category: 'Introduction' },
+          ]);
+          speakMessage(fallbackQuestion, 'ASKING_QUESTION');
+          scheduleSilenceNudge();
         }
       } finally {
         if (!cancelled) setProcessing(false);

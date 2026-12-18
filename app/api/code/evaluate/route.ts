@@ -56,7 +56,10 @@ export async function POST(req: Request) {
   try {
     const { code, language, title, description, examples, stdin } = await req.json();
 
-    if (!code || code.trim().length < 10 || code.includes('// Your code here')) {
+    const codeWithoutComments = typeof code === 'string'
+      ? code.replace(/\/\/.*$/gm, '').replace(/#.*$/gm, '').trim()
+      : '';
+    if (!code || codeWithoutComments.length < 10) {
       return NextResponse.json({
         passed: false,
         output: 'Compilation Error: No implementation found. Please write your solution before running.',
