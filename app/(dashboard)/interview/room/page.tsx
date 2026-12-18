@@ -10,6 +10,7 @@ import { ttsEngine } from '@/lib/speech/text-to-speech';
 import { sttEngine } from '@/lib/speech/speech-to-text';
 import type { TurnOutput } from '@/lib/ai/dialog-manager';
 import type { PrismFinalReport } from '@/app/api/interview/finish/route';
+import { HumanInterviewer } from '@/components/interview/HumanInterviewer';
 import {
   Mic,
   MicOff,
@@ -444,9 +445,29 @@ export default function InterviewRoomPage() {
           if (typeof window !== 'undefined') sessionStorage.removeItem(SESSION_KEY);
         }
 
+        const perfStart = performance.now();
+        const roleLabel = targetRole || profile.targetRole || 'Software Developer';
+        const instantGreeting = `Hello ${profile.fullName ? profile.fullName.split(' ')[0] : 'there'}! Welcome to your ${roleLabel} interview. To get started, could you briefly introduce yourself and tell me about a project you've worked on?`;
+
+        // Immediately display & speak the first question (< 2s requirement)
+        setLastQuestion(instantGreeting);
+        setLastQuestionCategory('Introduction');
+        startTimerCountdown(Date.now() + totalDurationSeconds * 1000);
+        setConversationHistory([
+          { role: 'ai', text: instantGreeting, category: 'Introduction' },
+        ]);
+        speakMessage(instantGreeting, 'ASKING_QUESTION');
+        scheduleSilenceNudge();
+        setProcessing(false);
+        console.info(`[InterviewPerf] First question displayed in ${Math.round(performance.now() - perfStart)}ms`);
+
+        // Initialize backend session asynchronously in the background
+        const controller = new AbortController();
+        const startTimeout = setTimeout(() => controller.abort(), 6000);
         const res = await fetch('/api/interview/start', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             targetRole: targetRole || profile.targetRole || 'Software Developer (SDE)',
             interviewType: interviewType === 'Resume-based' ? 'Project' : interviewType,
@@ -475,10 +496,10 @@ export default function InterviewRoomPage() {
             })),
           }),
         });
+        clearTimeout(startTimeout);
 
         if (!res.ok) {
-          const err = await res.json();
-          if (!cancelled) setSessionError(err.error || 'Failed to initialize session.');
+          console.warn('[InterviewRoom] Background /api/interview/start returned', res.status);
           return;
         }
 
@@ -494,20 +515,7 @@ export default function InterviewRoomPage() {
 
         setSessionId(data.sessionId);
         if (typeof window !== 'undefined') sessionStorage.setItem(SESSION_KEY, data.sessionId);
-        setLastQuestion(data.greeting.questionText);
-        setLastQuestionCategory(data.greeting.category || 'Introduction');
-
-        if (data.deadlineAt) {
-          startTimerCountdown(new Date(data.deadlineAt).getTime());
-        } else {
-          startTimerCountdown(Date.now() + totalDurationSeconds * 1000);
-        }
-
-        setConversationHistory([
-          { role: 'ai', text: data.greeting.questionText, category: data.greeting.category },
-        ]);
-        speakMessage(data.greeting.questionText, 'ASKING_QUESTION');
-        scheduleSilenceNudge();
+        console.info(`[InterviewPerf] Backend session initialized in ${Math.round(performance.now() - perfStart)}ms`);
       } catch (err) {
         console.error('[InterviewRoom] Start error, falling back to local session:', err);
         if (!cancelled) {
@@ -1217,69 +1225,18 @@ export default function InterviewRoomPage() {
             {/* Center: Holographic Animated AI Interviewer Orb */}
             <div className="relative my-4 flex flex-col items-center">
               {/* Outer Pulsing Waveform Ring */}
-              <motion.div
-                animate={{
-                  scale: isAiSpeaking ? [1, 1.25, 1.05, 1.2, 1] : [1, 1.05, 1],
-                  opacity: isAiSpeaking ? [0.6, 0.9, 0.7] : [0.2, 0.35, 0.2],
-                }}
-                transition={{ repeat: Infinity, duration: isAiSpeaking ? 1.5 : 4, ease: 'easeInOut' }}
-                className={`absolute -inset-6 rounded-full blur-xl transition-colors ${isAiSpeaking
-                    ? 'bg-gradient-to-r from-blue-500/40 via-cyan-400/40 to-indigo-500/40'
-                    : isListening
-                      ? 'bg-emerald-500/30'
-                      : 'bg-blue-600/10'
-                  }`}
-              />
-
-              {/* Middle Rotating Neural Particle Orbit */}
-              <motion.div
-                animate={{ rotate: 360 }}
-                transition={{ repeat: Infinity, duration: 18, ease: 'linear' }}
-                className="w-32 h-32 rounded-full border border-blue-500/30 border-dashed flex items-center justify-center p-2"
-              >
-                {/* Inner Glow Core */}
-                <div className="w-full h-full rounded-full bg-gradient-to-br from-[#1E293B] via-[#0F172A] to-[#1E3A8A] flex items-center justify-center border border-blue-400/30 shadow-inner relative overflow-hidden">
-                  {/* Subtle inner grid aura */}
-                  <div className="absolute inset-0 bg-[radial-gradient(#38bdf8_1px,transparent_1px)] [background-size:12px_12px] opacity-20" />
-
-                  {/* AI Interviewer Avatar Icon */}
-                  <div className="relative z-10 flex flex-col items-center">
-                    <Brain className={`h-10 w-10 transition-colors ${isAiSpeaking
-                        ? 'text-cyan-400'
-                        : isListening
-                          ? 'text-emerald-400'
-                          : 'text-blue-400'
-                      }`} />
-                  </div>
-                </div>
-              </motion.div>
-
-              {/* Interviewer Name & Title */}
-              <div className="mt-4 text-center">
-                <h3 className="text-base font-bold text-white tracking-tight">PRISM AI Interviewer</h3>
-                <p className="text-xs text-slate-400 font-medium">Senior Engineering Placement Evaluator</p>
-              </div>
-
-              {/* Dynamic Sound Waveform Bars (Reacts when AI speaks) */}
-              <div className="flex items-center gap-1.5 h-6 mt-3">
-                {[14, 22, 10, 28, 18, 24, 12, 26, 16, 20, 14, 25].map((h, i) => (
-                  <motion.div
-                    key={i}
-                    animate={{
-                      height: isAiSpeaking ? [8, h, 6, h * 0.7, 8] : 4,
-                      opacity: isAiSpeaking ? 1 : 0.25,
-                    }}
-                    transition={{
-                      repeat: Infinity,
-                      duration: 0.6 + (i % 3) * 0.2,
-                      ease: 'easeInOut',
-                    }}
-                    className={`w-1 rounded-full ${isAiSpeaking
-                        ? 'bg-gradient-to-t from-blue-500 to-cyan-300'
-                        : 'bg-slate-600'
-                      }`}
-                  />
-                ))}
+              <div className="w-full max-w-[460px] h-[270px] sm:h-[300px]">
+                <HumanInterviewer
+                  visualState={
+                    isAiSpeaking
+                      ? 'SPEAKING'
+                      : isListening
+                        ? 'LISTENING'
+                        : isProcessing
+                          ? 'THINKING'
+                          : 'IDLE'
+                  }
+                />
               </div>
             </div>
 
