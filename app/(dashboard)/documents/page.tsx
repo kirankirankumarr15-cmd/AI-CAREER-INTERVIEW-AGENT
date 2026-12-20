@@ -67,7 +67,8 @@ export default function DocumentsPage() {
         cache: 'no-store',
       });
       if (res.status === 401) {
-        router.push('/login?message=Please+sign+in+to+access+Documents+Vault');
+        setErrorMsg('Your session could not be verified for Documents Vault. Please retry or sign in again.');
+        setDocs([]);
         return;
       }
       const data = await res.json().catch(() => ({}));
@@ -115,7 +116,7 @@ export default function DocumentsPage() {
       setUploadProgress(100);
 
       if (res.status === 401) {
-        router.push('/login?message=Please+sign+in+to+upload+documents');
+        setErrorMsg('Your session could not be verified to upload documents. Please retry or sign in again.');
         return;
       }
 

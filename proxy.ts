@@ -73,8 +73,11 @@ export async function proxy(request: NextRequest) {
     if (!hasSupabaseCookie) {
       const url = request.nextUrl.clone();
       url.pathname = '/login';
+      url.searchParams.set('redirect', pathname + request.nextUrl.search);
       return NextResponse.redirect(url);
     }
+
+    let supabaseResponse = NextResponse.next({ request });
 
     try {
       const { createServerClient } = await import('@supabase/ssr');
@@ -86,7 +89,13 @@ export async function proxy(request: NextRequest) {
             getAll() {
               return request.cookies.getAll();
             },
-            setAll() {},
+            setAll(cookiesToSet) {
+              cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
+              supabaseResponse = NextResponse.next({ request });
+              cookiesToSet.forEach(({ name, value, options }) =>
+                supabaseResponse.cookies.set(name, value, options)
+              );
+            },
           },
         }
       );
@@ -102,11 +111,15 @@ export async function proxy(request: NextRequest) {
       if (!res.data?.user) {
         const url = request.nextUrl.clone();
         url.pathname = '/login';
+        url.searchParams.set('redirect', pathname + request.nextUrl.search);
         return NextResponse.redirect(url);
       }
+
+      return supabaseResponse;
     } catch {
       const url = request.nextUrl.clone();
       url.pathname = '/login';
+      url.searchParams.set('redirect', pathname + request.nextUrl.search);
       return NextResponse.redirect(url);
     }
   }
