@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { prepareAndOpenJob } from '@/lib/jobs/prepareNavigation';
 import { useProfileStore } from '@/store/useProfileStore';
 import { rankAndFilterJobs } from '@/lib/jobs/relevance';
 import {
@@ -422,23 +423,15 @@ export default function ApplicationsPage() {
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button
-                    onClick={async () => {
-                      await fetch('/api/applications', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                          action: 'prepare',
-                          jobId: job.id,
-                          company: job.company,
-                          jobTitle: job.title,
-                          applyUrl: job.applyUrl,
-                          status: 'Awaiting Approval',
-                          autonomyMode: rules.autonomyMode,
-                        }),
-                      });
-                      setNotice(`Prepared application for ${job.company} — ${job.title}.`);
-                      await load();
-                    }}
+                    onClick={() =>
+                      prepareAndOpenJob({
+                        job,
+                        router,
+                        autonomyMode: rules.autonomyMode,
+                        status: 'Awaiting Approval',
+                        onError: (msg) => setNotice(msg),
+                      })
+                    }
                     className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
                   >
                     Prepare

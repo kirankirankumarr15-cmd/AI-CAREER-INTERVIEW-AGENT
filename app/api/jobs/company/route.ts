@@ -1,91 +1,61 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { TOP_COMPANIES } from '@/lib/jobs/topCompanies';
-
-export const dynamic = 'force-dynamic';
-
-const companyCache = new Map<string, { jobs: any[]; fetchedAt: number }>();
-const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
+import { fetchJSearchJobs } from '@/lib/jobs/jsearch';
 
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const companyName = (searchParams.get('company') || '').trim();
     const role = (searchParams.get('role') || 'Software Developer').trim();
+    const cursor = searchParams.get('cursor')?.trim() || null;
 
     if (!companyName) {
-      return NextResponse.json({ error: 'company is required' }, { status: 400 });
+      return NextResponse.json({ error: 'Company name is required.' }, { status: 400 });
     }
 
     const companyMeta = TOP_COMPANIES.find(
       (c) => c.name.toLowerCase() === companyName.toLowerCase()
     );
-    const careersUrl = companyMeta?.careersUrl || `https://www.google.com/search?q=${encodeURIComponent(companyName + ' careers India')}`;
 
-    const cacheKey = `${companyName.toLowerCase()}:${role.toLowerCase()}`;
-    const cached = companyCache.get(cacheKey);
-    if (cached && Date.now() - cached.fetchedAt < TWELVE_HOURS_MS) {
-      return NextResponse.json({
-        company: companyName,
-        jobs: cached.jobs,
-        careersUrl,
-        source: cached.jobs.length > 0 ? 'jsearch_cached' : 'careers_fallback',
-      });
+    const query = `${companyName} ${role} jobs in India`;
+    const result = await fetchJSearchJobs({
+      query,
+      country: 'in',
+      numPages: 1,
+      cursor,
+    });
+
+    if (!result.ok) {
+      return NextResponse.json(
+        {
+          error: result.error,
+          provider: result.provider,
+          careersUrl: companyMeta?.careersUrl || null,
+        },
+        { status: result.status >= 400 ? result.status : 502 }
+      );
     }
 
-    const rapidKey = process.env.RAPIDAPI_KEY;
-    let jobs: any[] = [];
-
-    if (rapidKey) {
-      try {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 6000);
-        const q = `${companyName} ${role} India fresher`;
-        const res = await fetch(
-          `https://jsearch.p.rapidapi.com/search?query=${encodeURIComponent(q)}&num_pages=1`,
-          {
-            headers: {
-              'X-RapidAPI-Key': rapidKey,
-              'X-RapidAPI-Host': 'jsearch.p.rapidapi.com',
-            },
-            signal: ctrl.signal,
-          }
-        );
-        clearTimeout(timer);
-        if (res.ok) {
-          const data = await res.json();
-          const items = Array.isArray(data?.data) ? data.data : [];
-          jobs = items
-            .filter((item: any) =>
-              (item.employer_name || '').toLowerCase().includes(companyName.toLowerCase())
-            )
-            .slice(0, 12)
-            .map((item: any) => ({
-              id: `jsearch_${item.job_id || Math.random().toString(36).slice(2)}`,
-              company: item.employer_name || companyName,
-              title: item.job_title || role,
-              location: [item.job_city, item.job_country].filter(Boolean).join(', ') || 'India',
-              workMode: item.job_is_remote ? 'Remote' : 'Onsite',
-              source: 'JSearch (RapidAPI)',
-              applyUrl: item.job_apply_link || careersUrl,
-              description: item.job_description || '',
-              requiredSkills: [],
-            }));
-        }
-      } catch (err) {
-        console.warn('[/api/jobs/company] JSearch fetch warning:', err);
-      }
-    }
-
-    companyCache.set(cacheKey, { jobs, fetchedAt: Date.now() });
+    const target = companyName.toLowerCase();
+    const matchedJobs = result.jobs.filter((j) => {
+      const emp = j.company.toLowerCase();
+      return emp.includes(target) || target.includes(emp);
+    });
 
     return NextResponse.json({
       company: companyName,
-      jobs,
-      careersUrl,
-      source: jobs.length > 0 ? 'jsearch' : 'careers_fallback',
+      careersUrl: companyMeta?.careersUrl || null,
+      jobs: matchedJobs,
+      cursor: result.cursor,
+      provider: result.provider,
+      cached: result.cached,
+      source: `jsearch_${result.provider}`,
     });
   } catch (err) {
     console.error('[/api/jobs/company] Error:', err);
-    return NextResponse.json({ error: 'Failed to load company openings' }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Failed to fetch company openings. Please retry.' },
+      { status: 500 }
+    );
   }
 }

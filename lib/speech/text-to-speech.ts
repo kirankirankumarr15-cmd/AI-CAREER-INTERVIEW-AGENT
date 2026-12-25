@@ -154,7 +154,8 @@ export class TextToSpeechEngine {
     const pickVoice = () => {
       const voices = this.voices.length > 0 ? this.voices : this.synth!.getVoices();
       return (opts.voiceURI && voices.find((v) => v.voiceURI === opts.voiceURI))
-        || voices.find((v) => (v.name.includes('Google') || v.name.includes('Natural') || v.name.includes('Samantha') || v.name.includes('Daniel') || v.name.includes('Alex')) && v.lang.startsWith('en'))
+        || voices.find((v) => /female|neerja|zira|samantha|victoria|jenny|aria|karen|moira|tessa/i.test(v.name) && v.lang.startsWith('en'))
+        || voices.find((v) => (v.name.includes('Google') || v.name.includes('Natural')) && v.lang.startsWith('en'))
         || voices.find((v) => v.lang.startsWith('en-US') || v.lang.startsWith('en-GB') || v.lang.startsWith('en'));
     };
 

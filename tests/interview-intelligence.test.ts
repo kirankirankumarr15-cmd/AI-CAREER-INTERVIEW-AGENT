@@ -33,7 +33,7 @@ describe('PRISM Interview Intelligence & Adaptive Engine', () => {
 
   it('correctly scores an articulate, high-depth answer and escalates difficulty adaptively', async () => {
     const questions = getQuestionsForTrack('Software Developer (SDE)', 'Technical', 'Intermediate', 'Google');
-    const sampleQ = questions[0];
+    const sampleQ = questions.find((q) => q.id === 'sd-url-shortener') || questions[0];
 
     const strongAnswer = `
       For the URL shortening service, with 500 million URLs per month, we have a heavy read vs write ratio around 10:1.
@@ -77,7 +77,7 @@ describe('PRISM Interview Intelligence & Adaptive Engine', () => {
 
   it('detects a struggling answer, reduces difficulty gracefully, and gives actionable guidance', async () => {
     const questions = getQuestionsForTrack('Software Developer (SDE)', 'Technical', 'Intermediate', 'Google');
-    const sampleQ = questions[0];
+    const sampleQ = questions.find((q) => q.id === 'sd-url-shortener') || questions[0];
 
     const weakAnswer = 'Indexes just make things fast. I think it uses trees but I am not really sure about how node splits or disk pages work.';
 
@@ -114,7 +114,7 @@ describe('PRISM Interview Intelligence & Adaptive Engine', () => {
 
   it('penalizes completely irrelevant or off-topic responses', async () => {
     const questions = getQuestionsForTrack('Software Developer (SDE)', 'Technical', 'Intermediate', 'Google');
-    const sampleQ = questions[0];
+    const sampleQ = questions.find((q) => q.id === 'sd-url-shortener') || questions[0];
 
     const irrelevantAnswer = 'I like playing cricket on weekends and eating street food.';
 

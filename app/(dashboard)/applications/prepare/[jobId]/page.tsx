@@ -37,17 +37,44 @@ export default function JobPrepareKitPage() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/jobs/prepare?jobId=${encodeURIComponent(jobId)}`, {
+      let cachedJob: any = null;
+      try {
+        const raw = sessionStorage.getItem(`prepare_job_${jobId}`);
+        if (raw) cachedJob = JSON.parse(raw);
+      } catch {
+        // ignore storage errors
+      }
+
+      let res = await fetch(`/api/jobs/prepare?jobId=${encodeURIComponent(jobId)}`, {
         credentials: 'same-origin',
         cache: 'no-store',
       });
+
+      if (!res.ok && cachedJob) {
+        res = await fetch('/api/jobs/prepare', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            id: cachedJob.id || jobId,
+            title: cachedJob.title || 'Software Developer',
+            company: cachedJob.company || 'Company',
+            location: cachedJob.location || '',
+            source: cachedJob.source || '',
+            applyUrl: cachedJob.applyUrl || '',
+            description: cachedJob.description || '',
+            requiredSkills: Array.isArray(cachedJob.requiredSkills) ? cachedJob.requiredSkills : [],
+          }),
+        });
+      }
+
       if (res.status === 401) {
-        router.push('/login?message=Please+sign+in+to+view+your+preparation+kit');
+        setErrorMsg('Please sign in to view your preparation workspace.');
         return;
       }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Could not load preparation kit.');
-      setSnapshot(data.snapshot);
+      setSnapshot(data.snapshot || cachedJob);
       setKit(data.kit);
       setCoverLetter(data.kit?.apply?.coverLetter || '');
     } catch (err: any) {

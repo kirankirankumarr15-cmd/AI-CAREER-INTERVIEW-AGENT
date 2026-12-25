@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { useProfileStore } from '@/store/useProfileStore';
 import {
   Briefcase,
@@ -42,7 +43,23 @@ interface JobItem {
   };
 }
 
+function getSafeHttpUrl(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export default function JobsPage() {
+  const router = useRouter();
   const { profile, skills, projects, experiences } = useProfileStore();
   const [jobs, setJobs] = useState<JobItem[]>([]);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
@@ -209,8 +226,14 @@ export default function JobsPage() {
       setNotice(
         data.duplicate
           ? `Application for ${job.company} (${job.title}) is already in your Applications tracker.`
-          : `Prepared application for ${job.company} — ${job.title}. Review and submit in Applications.`
+          : `Prepared application for ${job.company} — ${job.title}. Opening preparation kit...`
       );
+      try {
+        sessionStorage.setItem(`prepare_job_${job.id}`, JSON.stringify(job));
+      } catch {
+        // Ignore storage errors
+      }
+      router.push(`/applications/prepare/${encodeURIComponent(job.id)}`);
     } catch (e: any) {
       setError(e.message);
     }
@@ -404,7 +427,10 @@ export default function JobsPage() {
                       return (
                         <div
                           key={c.company}
-                          onClick={() => setActiveJobId(c.firstJobId)}
+                          onClick={() => {
+                            setActiveJobId(c.firstJobId);
+                            document.getElementById('job-details-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                          }}
                           className="bg-white border border-slate-200 rounded-2xl hover:shadow-md transition-shadow cursor-pointer overflow-hidden flex flex-col"
                         >
                           <div className="relative h-24 flex items-center justify-center p-4">
@@ -506,7 +532,7 @@ export default function JobsPage() {
           </div>
 
           {activeJob && (
-            <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-5 h-fit">
+            <div id="job-details-panel" className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-5 h-fit">
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-slate-100 pb-4">
                 <div>
                   <div className="text-xs font-extrabold text-blue-600 uppercase">{activeJob.company}</div>
@@ -533,14 +559,36 @@ export default function JobsPage() {
                       <ExternalLink className="h-3.5 w-3.5" /> Apply Now
                     </button>
                   )}
-                  <a
-                    href={activeJob.applyUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="px-3.5 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold flex items-center gap-1.5"
-                  >
-                    Official Link <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
+                  {(() => {
+                    const safeUrl = getSafeHttpUrl(
+                      activeJob.applyUrl ||
+                        (activeJob as unknown as Record<string, string | undefined>).applicationUrl ||
+                        (activeJob as unknown as Record<string, string | undefined>).job_apply_link ||
+                        (activeJob as unknown as Record<string, string | undefined>).url
+                    );
+                    if (!safeUrl) {
+                      return (
+                        <button
+                          type="button"
+                          disabled
+                          title="Application link unavailable"
+                          className="px-3.5 py-2 rounded-xl border border-slate-200 text-slate-400 bg-slate-50 text-xs font-bold flex items-center gap-1.5 cursor-not-allowed"
+                        >
+                          Application link unavailable
+                        </button>
+                      );
+                    }
+                    return (
+                      <a
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3.5 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold flex items-center gap-1.5"
+                      >
+                        Official Link <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -568,8 +616,8 @@ export default function JobsPage() {
               <div>
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Detected Skills</h3>
                 <div className="flex flex-wrap gap-1.5">
-                  {activeJob.requiredSkills.length > 0 ? (
-                    activeJob.requiredSkills.map((sk) => (
+                  {(activeJob.requiredSkills || []).length > 0 ? (
+                    (activeJob.requiredSkills || []).map((sk) => (
                       <span key={sk} className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-semibold">
                         {sk}
                       </span>
