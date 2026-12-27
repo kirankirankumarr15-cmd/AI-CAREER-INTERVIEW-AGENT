@@ -25,6 +25,9 @@ import {
   Cpu,
   Mic,
   Video,
+  Briefcase,
+  Smile,
+  ShieldCheck,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -179,10 +182,10 @@ export default function InterviewSetupPage() {
   ];
 
   const personas = [
-    { id: 'Professional' as InterviewMode, label: 'Professional', icon: '👔', desc: 'Objective, neutral corporate hiring bar' },
-    { id: 'Friendly' as InterviewMode, label: 'Friendly', icon: '🙂', desc: 'Supportive tone with gentle hints if you hesitate' },
-    { id: 'Strict' as InterviewMode, label: 'Strict', icon: '🧐', desc: 'Demands precise terminology; probes vague assertions' },
-    { id: 'Pressure' as InterviewMode, label: 'Pressure', icon: '⚡', desc: 'Fast-paced follow-ups and time-budget challenges' },
+    { id: 'Professional' as InterviewMode, label: 'Professional', icon: Briefcase, desc: 'Objective, neutral corporate hiring bar' },
+    { id: 'Friendly' as InterviewMode, label: 'Friendly', icon: Smile, desc: 'Supportive tone with gentle hints if you hesitate' },
+    { id: 'Strict' as InterviewMode, label: 'Strict', icon: ShieldCheck, desc: 'Demands precise terminology; probes vague assertions' },
+    { id: 'Pressure' as InterviewMode, label: 'Pressure', icon: Zap, desc: 'Fast-paced follow-ups and time-budget challenges' },
   ];
 
   return (
@@ -598,6 +601,7 @@ export default function InterviewSetupPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
             {personas.map((p) => {
               const isSelected = mode === p.id;
+              const Icon = p.icon;
               return (
                 <div
                   key={p.id}
@@ -608,7 +612,9 @@ export default function InterviewSetupPage() {
                       : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
                   }`}
                 >
-                  <div className="text-2xl mb-1.5">{p.icon}</div>
+                  <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center mb-2">
+                    <Icon className="h-4 w-4" />
+                  </div>
                   <h4 className="text-xs font-bold text-slate-900 dark:text-white">{p.label}</h4>
                   <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">{p.desc}</p>
                 </div>
