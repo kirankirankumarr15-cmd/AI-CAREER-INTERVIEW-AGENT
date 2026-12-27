@@ -7,6 +7,7 @@ import { useProgressStore } from '@/store/useProgressStore';
 import { ttsEngine } from '@/lib/speech/text-to-speech';
 import { sttEngine } from '@/lib/speech/speech-to-text';
 import { GDParticipant, GDTurn } from '@/types';
+import { decideNextGDTurn } from '@/lib/gd/stateMachine';
 import {
   Mic,
   MicOff,
@@ -49,6 +50,22 @@ export default function GroupDiscussionRoomPage() {
   const maxTotalSeconds = 12 * 60; // 12 min default
 
   const chatBottomRef = useRef<HTMLDivElement>(null);
+  const botAbortRef = useRef<AbortController | null>(null);
+  const botTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [typingSpeaker, setTypingSpeaker] = useState<string | null>(null);
+
+  const cancelPendingBotTurn = useCallback(() => {
+    if (botTimerRef.current) {
+      clearTimeout(botTimerRef.current);
+      botTimerRef.current = null;
+    }
+    if (botAbortRef.current) {
+      botAbortRef.current.abort();
+      botAbortRef.current = null;
+    }
+    setTypingSpeaker(null);
+    setIsProcessing(false);
+  }, []);
 
   useEffect(() => {
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -99,11 +116,110 @@ export default function GroupDiscussionRoomPage() {
     return () => {
       cancelled = true;
       clearInterval(timer);
+      cancelPendingBotTurn();
       ttsEngine.stop();
       sttEngine.stop();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId]);
+
+  // ─── Automatic Turn Manager (Bot Initiation, Bot-to-Bot, & 25s Human Nudge) ──
+  useEffect(() => {
+    if (turns.length === 0 || participants.length === 0 || isListening || handRaised) return;
+
+    const decision = decideNextGDTurn(turns, participants);
+
+    if (!decision.shouldWaitForHuman && decision.speaker && decision.speaker.role === 'bot') {
+      const nextBotName = decision.speaker.name;
+      botTimerRef.current = setTimeout(async () => {
+        const ctrl = new AbortController();
+        botAbortRef.current = ctrl;
+        setTypingSpeaker(nextBotName);
+        setIsProcessing(true);
+        try {
+          const res = await fetch('/api/gd/turn', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: ctrl.signal,
+            body: JSON.stringify({
+              sessionId,
+              topic,
+              recentTurns: turns.map((t) => ({
+                speakerName: t.speakerName,
+                speakerRole: t.speakerRole,
+                content: t.content,
+                turnIndex: t.turnIndex,
+              })),
+              participants,
+            }),
+          });
+          if (!res.ok) throw new Error('Bot turn request failed');
+          const data = await res.json();
+          if (data.nextTurn) {
+            setTurns((prev) =>
+              prev.some((p) => p.id === data.nextTurn.id || p.turnIndex === data.nextTurn.turnIndex)
+                ? prev
+                : [...prev, data.nextTurn]
+            );
+            speakUtterance(data.nextTurn.content, data.nextTurn.speakerName);
+          }
+        } catch (err: unknown) {
+          if ((err as { name?: string })?.name !== 'AbortError') {
+            setError('Could not retrieve peer response right now. You may continue the discussion.');
+          }
+        } finally {
+          setTypingSpeaker(null);
+          setIsProcessing(false);
+        }
+      }, 1500);
+
+      return () => {
+        if (botTimerRef.current) clearTimeout(botTimerRef.current);
+      };
+    }
+
+    // 25s human silence nudge
+    const nudgeTimer = setTimeout(async () => {
+      if (isListening || handRaised) return;
+      const ctrl = new AbortController();
+      botAbortRef.current = ctrl;
+      try {
+        const res = await fetch('/api/gd/turn', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: ctrl.signal,
+          body: JSON.stringify({
+            sessionId,
+            topic,
+            silentSeconds: 25,
+            recentTurns: turns.map((t) => ({
+              speakerName: t.speakerName,
+              speakerRole: t.speakerRole,
+              content: t.content,
+              turnIndex: t.turnIndex,
+            })),
+            participants,
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.nextTurn) {
+            setTurns((prev) =>
+              prev.some((p) => p.id === data.nextTurn.id || p.turnIndex === data.nextTurn.turnIndex)
+                ? prev
+                : [...prev, data.nextTurn]
+            );
+            speakUtterance(data.nextTurn.content, data.nextTurn.speakerName);
+          }
+        }
+      } catch {
+        // ignore abort
+      }
+    }, 25000);
+
+    return () => clearTimeout(nudgeTimer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [turns, participants, isListening, handRaised]);
 
   // ─── STT Speech Toggle with Interruption Handling ──────────────────────────
   const toggleMic = () => {
@@ -115,7 +231,8 @@ export default function GroupDiscussionRoomPage() {
         alert('Web Speech API speech-to-text is not supported in this browser. Please type your contribution.');
         return;
       }
-      // Stop AI voice immediately if student starts speaking (interruption)
+      // Stop AI voice & cancel any pending bot response immediately (interruption)
+      cancelPendingBotTurn();
       ttsEngine.stop();
       setActiveSpeaker(null);
       setLiveTranscript('');
@@ -142,6 +259,7 @@ export default function GroupDiscussionRoomPage() {
   // ─── Raise Hand Action ──────────────────────────────────────────────────────
   const handleRaiseHand = async () => {
     setHandRaised(true);
+    cancelPendingBotTurn();
     ttsEngine.stop();
     setActiveSpeaker(null);
 
@@ -180,7 +298,9 @@ export default function GroupDiscussionRoomPage() {
     const textToSubmit = (typedContribution || liveTranscript || '').trim();
     if (!textToSubmit) return;
 
+    cancelPendingBotTurn();
     setIsProcessing(true);
+    setTypingSpeaker(participants.find((p) => p.role === 'bot')?.name || 'Peer');
     setHandRaised(false);
     ttsEngine.stop();
     if (isListening) {
@@ -421,7 +541,7 @@ export default function GroupDiscussionRoomPage() {
             {isProcessing && (
               <div className="flex items-center gap-2 text-indigo-400 text-xs font-semibold animate-pulse pl-2">
                 <Sparkles className="h-4 w-4" />
-                Synthesizing peer perspective...
+                {typingSpeaker ? `${typingSpeaker} is responding...` : 'Synthesizing peer perspective...'}
               </div>
             )}
 
@@ -444,7 +564,12 @@ export default function GroupDiscussionRoomPage() {
                 placeholder={
                   isListening
                     ? 'Listening... Speak your contribution or edit directly'
-                    : 'Share your perspective on the topic, build on Aarav or Priya, or raise your hand...'
+                    : `Share your perspective on the topic, build on ${
+                        participants
+                          .filter((p) => p.role === 'bot')
+                          .map((p) => p.name)
+                          .join(' or ') || 'your peers'
+                      }, or raise your hand...`
                 }
                 disabled={isProcessing}
                 className="flex-1 bg-[#121629] border border-white/10 rounded-xl px-4 py-3 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 transition-colors disabled:opacity-50"

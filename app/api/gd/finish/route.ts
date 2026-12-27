@@ -49,7 +49,7 @@ Do NOT judge accent, gender, regional inflection, or native language cadence. Ev
 1. "contentScore" (0-100): Depth of substance, factual grounding, relevant examples, constructive additions.
 2. "clarityScore" (0-100): Articulation, structured delivery, concise phrasing without rambling.
 3. "initiativeScore" (0-100): Taking the floor, introducing fresh angles, steering direction constructively.
-4. "listeningScore" (0-100): Referencing and building on peer points ("As Aarav mentioned..."), synthesizing, not interrupting.
+4. "listeningScore" (0-100): Referencing and building on peer points ("As peer participants mentioned..."), synthesizing, not interrupting.
 
 Also produce:
 - evidenceQuotes: quotes from the transcript illustrating your scores.
@@ -72,7 +72,7 @@ Return ONLY valid JSON matching this schema:
     },
     {
       "metric": "Listening",
-      "quote": "Candidate acknowledged Priya's point on data privacy before answering.",
+      "quote": "Candidate acknowledged a peer participant's point on data privacy before answering.",
       "analysis": "Demonstrated active listening and peer integration."
     }
   ],

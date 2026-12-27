@@ -4,41 +4,13 @@ import { createClient } from '@/utils/supabase/server';
 import { generatePrismJSON } from '@/lib/ai/claude';
 import { GDParticipant, GDTurn } from '@/types';
 import { GD_TOPIC_BANK, buildTopicPackForCustomTopic, type GDCategory } from '@/lib/gd/topicPack';
-
-const GD_TOPICS = [
-  {
-    topic: 'Artificial Intelligence in Tech Recruitment: Efficient Scaling vs. Human Fairness',
-    domain: 'Technology & Human Capital',
-    description: 'Examining whether automated screening algorithms eliminate human bias or inadvertently amplify systemic exclusion.',
-    bot1: { name: 'Aarav', role: 'bot' as const, persona: 'Data-driven Innovation Advocate', stance: 'Pro-AI screening: eliminates resume screening fatigue and standardizes baseline evaluation across diverse colleges.' },
-    bot2: { name: 'Priya', role: 'bot' as const, persona: 'Ethics & Human Context Specialist', stance: 'Cautionary: algorithms overlook non-traditional student projects and lack contextual empathy for unusual candidate trajectories.' },
-  },
-  {
-    topic: 'Remote Work vs. Office Collaboration: The Optimal Model for Entry-Level Engineers',
-    domain: 'Workplace Culture & Velocity',
-    description: 'Balancing flexibility and global talent access against osmotic mentoring and hands-on whiteboarding.',
-    bot1: { name: 'Rohan', role: 'bot' as const, persona: 'Async Productivity Proponent', stance: 'Favors remote: enables focused deep-work, documentation-first culture, and eliminates commuting fatigue.' },
-    bot2: { name: 'Sneha', role: 'bot' as const, persona: 'Collaborative Mentorship Advocate', stance: 'Favors in-person: rapid unblocking, informal hallway learning, and cultural bonding are crucial for fresh graduates.' },
-  },
-  {
-    topic: 'Open Source Software vs. Proprietary Cloud Ecosystems in Enterprise Architecture',
-    domain: 'Software Engineering Strategy',
-    description: 'Debating vendor independence and community auditing against managed security guarantees and SLA uptime.',
-    bot1: { name: 'Aditya', role: 'bot' as const, persona: 'Open Source & Security Auditor', stance: 'Favors Open Source: avoids vendor lock-in, allows full codebase sovereignty, and drives collective security inspection.' },
-    bot2: { name: 'Ananya', role: 'bot' as const, persona: 'Enterprise Cloud Architect', stance: 'Favors Managed Cloud: provides guaranteed 99.99% SLAs, compliance certifications, and zero maintenance overhead for engineering teams.' },
-  },
-  {
-    topic: 'Green Computing: Balancing Generative AI Scale with Environmental Sustainability',
-    domain: 'Sustainability & AI Scale',
-    description: 'Assessing energy-intensive LLM data centers against tangible economic value and productivity gains.',
-    bot1: { name: 'Vikram', role: 'bot' as const, persona: 'Techno-Optimist', stance: 'Productivity acceleration from AI will discover new clean energy materials and optimize grid efficiency far beyond its operational draw.' },
-    bot2: { name: 'Meera', role: 'bot' as const, persona: 'Sustainability Analyst', stance: 'Unchecked compute consumption without water and carbon caps poses urgent environmental risks that tech leaders must regulate immediately.' },
-  },
-];
+import { GD_TOPICS_CATALOG, type GDTopicRecord } from '@/lib/gd/topicsCatalog';
 
 const StartGDSchema = z.object({
-  topicIndex: z.number().int().min(0).max(20).optional(),
-  category: z.enum(['Technology/AI', 'Business', 'Social issues', 'Current affairs', 'Abstract', 'Case study']).optional(),
+  topicId: z.string().optional(),
+  topicTitle: z.string().max(300).optional(),
+  topicIndex: z.number().int().min(0).max(100).optional(),
+  category: z.string().max(100).optional(),
   customTopic: z.string().max(300).optional(),
   studentName: z.string().min(1).max(100).default('Student'),
   durationMinutes: z.number().int().min(5).max(30).default(10),
@@ -52,19 +24,35 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Invalid parameters', details: parsed.error.flatten() }, { status: 400 });
     }
 
-    const { topicIndex = 0, category, customTopic, studentName, durationMinutes } = parsed.data;
-    const selectedPreset = GD_TOPICS[topicIndex % GD_TOPICS.length];
-    const topicText = customTopic && customTopic.trim().length > 5 ? customTopic.trim() : selectedPreset.topic;
-    const matchedBank = GD_TOPIC_BANK.find((p) => p.topic === topicText || (category && p.category === category && !customTopic));
-    const topicPack = matchedBank || buildTopicPackForCustomTopic(topicText, (category as GDCategory) || 'Technology/AI');
-    const inviteHumanFirst = Math.random() < 0.5;
+    const { topicId, topicTitle, topicIndex = 0, category, customTopic, studentName, durationMinutes } = parsed.data;
 
     const supabase = await createClient();
     const { data: { user } } = await supabase.auth.getUser();
 
+    let chosenTopic: GDTopicRecord | null = null;
+    if (topicId || topicTitle) {
+      const { data: dbTopic } = await supabase
+        .from('gd_topics')
+        .select('*')
+        .or(topicId ? `id.eq.${topicId},title.eq.${topicTitle || ''}` : `title.eq.${topicTitle}`)
+        .maybeSingle();
+      if (dbTopic) chosenTopic = dbTopic as GDTopicRecord;
+    }
+    if (!chosenTopic) {
+      chosenTopic =
+        GD_TOPICS_CATALOG.find(
+          (t) => (topicId && t.id === topicId) || (topicTitle && t.title.toLowerCase() === topicTitle.toLowerCase())
+        ) || GD_TOPICS_CATALOG[topicIndex % GD_TOPICS_CATALOG.length];
+    }
+
+    const topicText = customTopic && customTopic.trim().length > 5 ? customTopic.trim() : chosenTopic.title;
+    const topicCategory = chosenTopic.category || category || 'Technology & AI';
+    const matchedBank = GD_TOPIC_BANK.find((p) => p.topic === topicText);
+    const topicPack = matchedBank || buildTopicPackForCustomTopic(topicText, (category as GDCategory) || 'Technology/AI');
+    const inviteHumanFirst = false;
+
     const sessionId = `gd-${Date.now()}`;
 
-    // Participants definition
     const moderator: GDParticipant = {
       id: `p-mod-${Date.now()}`,
       role: 'moderator',
@@ -76,17 +64,17 @@ export async function POST(req: Request) {
     const bot1: GDParticipant = {
       id: `p-bot1-${Date.now()}`,
       role: 'bot',
-      name: selectedPreset.bot1.name,
-      persona: selectedPreset.bot1.persona,
-      stance: selectedPreset.bot1.stance,
+      name: 'Rohan',
+      persona: `${topicCategory} Proponent`,
+      stance: customTopic ? `Favors supporting perspective on ${topicText}` : chosenTopic.stance_a_label,
     };
 
     const bot2: GDParticipant = {
       id: `p-bot2-${Date.now()}`,
       role: 'bot',
-      name: selectedPreset.bot2.name,
-      persona: selectedPreset.bot2.persona,
-      stance: selectedPreset.bot2.stance,
+      name: 'Sneha',
+      persona: `${topicCategory} Critical Analyst`,
+      stance: customTopic ? `Favors cautionary perspective on ${topicText}` : chosenTopic.stance_b_label,
     };
 
     const human: GDParticipant = {
@@ -98,29 +86,26 @@ export async function POST(req: Request) {
 
     const participants = [moderator, bot1, bot2, human];
 
-    // Moderator opening utterance
     const openingPrompt = `
 You are Dr. Sharma, an esteemed Placement Moderator conducting a collegiate Group Discussion for engineering campus recruitment.
 Topic: "${topicText}"
+Category: "${topicCategory}"
 
 TASK:
-Generate a professional, balanced 60-second OPENING SPEECH:
-1. State the topic clearly.
-2. Outline the 3 fundamental rules:
-   - Listen actively and build constructively on peers' viewpoints.
-   - Ground assertions in evidence and practical engineering realities.
-   - Use the "Raise Hand" function or wait for natural pauses to speak.
-3. Invite the first participant to start the discussion with their opening perspective.
-Keep it under 90 words. Tone: authoritative, welcoming, balanced.
+Generate a professional 60-second OPENING SPEECH:
+1. State the topic and category clearly.
+2. Outline the 3 rules (listen actively, cite facts/examples, use Raise Hand).
+3. Invite ${bot1.name} to initiate the discussion.
+Keep it under 80 words.
 
 Return ONLY valid JSON:
 {
-  "content": "Good morning candidates. Welcome to today's placement group discussion on...",
-  "suggestedStarter": "Aarav or anyone who wishes to initiate may take the floor."
+  "content": "Good morning candidates...",
+  "suggestedStarter": "${bot1.name} may initiate."
 }
 `;
 
-    let openingText = `Good morning candidates. Welcome to today's group discussion on "${topicText}". We are evaluating content, clarity, initiative, and respectful listening. ${inviteHumanFirst ? `${studentName}, would you like to open the discussion with your perspective?` : `${bot1.name}, would you like to initiate the discussion?`}`;
+    let openingText = `Good morning candidates. Welcome to today's ${topicCategory} group discussion on "${topicText}". We are evaluating content, clarity, initiative, and respectful listening. ${inviteHumanFirst ? `${studentName}, would you like to open?` : `${bot1.name}, would you like to initiate the discussion?`}`;
 
     try {
       const gen = await Promise.race([

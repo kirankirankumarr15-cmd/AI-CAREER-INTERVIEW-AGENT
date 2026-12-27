@@ -368,6 +368,8 @@ export default function InterviewRoomPage() {
   // ─── Start / Resume Session API ─────────────────────────────────────────────
   useEffect(() => {
     let cancelled = false;
+    let didSpeakInitial = false;
+    const startAbortCtrl = new AbortController();
     let timerInterval: ReturnType<typeof setInterval> | null = null;
     let authoritativeDeadline = Date.now() + totalDurationSeconds * 1000;
     const SESSION_KEY = 'prism_active_interview_session_id';
@@ -449,6 +451,7 @@ export default function InterviewRoomPage() {
         const instantGreeting = `Hello ${profile.fullName ? profile.fullName.split(' ')[0] : 'there'}! Welcome to your ${roleLabel} interview. To get started, could you briefly introduce yourself and tell me about a project you've worked on?`;
 
         // Immediately display & speak the first question (< 2s requirement)
+        didSpeakInitial = true;
         setLastQuestion(instantGreeting);
         setLastQuestionCategory('Introduction');
         startTimerCountdown(Date.now() + totalDurationSeconds * 1000);
@@ -461,12 +464,11 @@ export default function InterviewRoomPage() {
         console.info(`[InterviewPerf] First question displayed in ${Math.round(performance.now() - perfStart)}ms`);
 
         // Initialize backend session asynchronously in the background
-        const controller = new AbortController();
-        const startTimeout = setTimeout(() => controller.abort(), 6000);
+        const startTimeout = setTimeout(() => startAbortCtrl.abort(), 8000);
         const res = await fetch('/api/interview/start', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
+          signal: startAbortCtrl.signal,
           body: JSON.stringify({
             targetRole: targetRole || profile.targetRole || 'Software Developer (SDE)',
             interviewType: interviewType === 'Resume-based' ? 'Project' : interviewType,
@@ -519,17 +521,19 @@ export default function InterviewRoomPage() {
         console.error('[InterviewRoom] Start error, falling back to local session:', err);
         if (!cancelled) {
           const fallbackId = `local-${Date.now()}`;
-          const fallbackQuestion = `Hello! Welcome to your ${profile.targetRole || 'Software Developer'} interview. To get started, could you briefly introduce yourself and tell me about a project you've worked on?`;
           setSessionId(fallbackId);
           if (typeof window !== 'undefined') sessionStorage.setItem(SESSION_KEY, fallbackId);
-          setLastQuestion(fallbackQuestion);
-          setLastQuestionCategory('Introduction');
-          startTimerCountdown(Date.now() + totalDurationSeconds * 1000);
-          setConversationHistory([
-            { role: 'ai', text: fallbackQuestion, category: 'Introduction' },
-          ]);
-          speakMessage(fallbackQuestion, 'ASKING_QUESTION');
-          scheduleSilenceNudge();
+          if (!didSpeakInitial) {
+            const fallbackQuestion = `Hello! Welcome to your ${profile.targetRole || 'Software Developer'} interview. To get started, could you briefly introduce yourself and tell me about a project you've worked on?`;
+            setLastQuestion(fallbackQuestion);
+            setLastQuestionCategory('Introduction');
+            startTimerCountdown(Date.now() + totalDurationSeconds * 1000);
+            setConversationHistory([
+              { role: 'ai', text: fallbackQuestion, category: 'Introduction' },
+            ]);
+            speakMessage(fallbackQuestion, 'ASKING_QUESTION');
+            scheduleSilenceNudge();
+          }
         }
       } finally {
         if (!cancelled) setProcessing(false);
@@ -540,6 +544,7 @@ export default function InterviewRoomPage() {
 
     return () => {
       cancelled = true;
+      startAbortCtrl.abort();
       if (timerInterval) clearInterval(timerInterval);
       if (silenceTimer) clearTimeout(silenceTimer);
       ttsEngine.stop();

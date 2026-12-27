@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
   FileText,
@@ -77,6 +78,7 @@ function formatBytes(bytes: number): string {
 }
 
 export default function DocumentsPage() {
+  const router = useRouter();
   const [docs, setDocs] = useState<VaultDocument[]>([]);
   const [reports, setReports] = useState<ReportItem[]>([]);
   const [reportsLoading, setReportsLoading] = useState(false);
@@ -124,11 +126,12 @@ export default function DocumentsPage() {
         cache: 'no-store',
       });
       if (res.status === 401) {
-        setErrorMsg('Your session could not be verified for Documents Vault. Please retry or sign in again.');
+        router.push('/login?redirect=%2Fdocuments');
         return;
       }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (data.debug) console.error('[/api/documents] debug:', data.debug);
         throw new Error(data.error || 'Failed to load documents.');
       }
       if (Array.isArray(data.documents)) {
