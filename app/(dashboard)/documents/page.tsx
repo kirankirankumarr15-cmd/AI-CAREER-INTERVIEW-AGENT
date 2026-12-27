@@ -132,7 +132,8 @@ export default function DocumentsPage() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         if (data.debug) console.error('[/api/documents] debug:', data.debug);
-        throw new Error(data.error || 'Failed to load documents.');
+        const detail = data.debug?.message ? ` (${data.debug.message})` : '';
+        throw new Error(`${data.error || 'Failed to load documents.'}${detail}`);
       }
       if (Array.isArray(data.documents)) {
         setDocs(data.documents);
@@ -142,7 +143,7 @@ export default function DocumentsPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [router]);
 
   const loadReports = useCallback(async () => {
     setReportsLoading(true);

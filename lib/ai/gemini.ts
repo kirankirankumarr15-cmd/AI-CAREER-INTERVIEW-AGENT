@@ -49,8 +49,8 @@ export async function generateText(
 
   const models = Array.from(new Set([
     opts.model,
-    process.env.GEMINI_MODEL ?? "gemini-3.5-flash",
-    process.env.GEMINI_FALLBACK_MODEL ?? "gemini-3.5-flash-lite",
+    process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite",
+    process.env.GEMINI_FALLBACK_MODEL ?? "gemini-3.5-flash",
   ].filter(Boolean) as string[]));
 
   const configuredTimeoutMs = Number(opts.timeoutMs ?? process.env.GEMINI_TIMEOUT_MS ?? 6500);

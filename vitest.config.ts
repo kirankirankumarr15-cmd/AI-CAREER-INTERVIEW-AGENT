@@ -17,6 +17,7 @@ export default defineConfig({
       '**/.next/**',
       'tests/ats-engine.test.ts',
       'tests/practice-hub.test.ts',
+      'tests/practice-oop-e2e.spec.ts',
     ],
     setupFiles: ['tests/setup/vitest.setup.ts'],
     coverage: {

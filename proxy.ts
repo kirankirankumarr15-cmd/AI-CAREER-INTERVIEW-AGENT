@@ -11,6 +11,7 @@ const PROTECTED_PATHS = [
   '/interview',
   '/learn',
   '/applications',
+  '/apply',
   '/career',
   '/practice',
   '/progress',

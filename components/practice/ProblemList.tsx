@@ -11,6 +11,43 @@ interface ProblemListProps {
   category?: string;
 }
 
+function getSupportedLanguages(q: Question): Array<{ key: string; label: string; style: string }> {
+  if (q.type === 'sql') {
+    return [{ key: 'sql', label: 'SQL', style: 'bg-indigo-50 text-indigo-700 border-indigo-200' }];
+  }
+  const langs: Array<{ key: string; label: string; style: string }> = [];
+  const hasCodeMap = {
+    c: Boolean(q.starterCode?.c),
+    java: Boolean(q.codeSamples?.java || q.starterCode?.java),
+    cpp: Boolean(q.codeSamples?.cpp || q.starterCode?.cpp),
+    python: Boolean(q.codeSamples?.python || q.starterCode?.python),
+    javascript: Boolean(q.starterCode?.javascript),
+  };
+
+  if (hasCodeMap.c || (!q.codeSamples && q.type === 'coding')) {
+    langs.push({ key: 'c', label: 'C', style: 'bg-slate-100 text-slate-700 border-slate-200' });
+  }
+  if (hasCodeMap.java || (!q.codeSamples && q.type === 'coding')) {
+    langs.push({ key: 'java', label: 'Java', style: 'bg-amber-50 text-amber-700 border-amber-200' });
+  }
+  if (hasCodeMap.cpp || (!q.codeSamples && q.type === 'coding')) {
+    langs.push({ key: 'cpp', label: 'C++', style: 'bg-blue-50 text-blue-700 border-blue-200' });
+  }
+  if (hasCodeMap.python || (!q.codeSamples && q.type === 'coding')) {
+    langs.push({ key: 'python', label: 'Python', style: 'bg-emerald-50 text-emerald-700 border-emerald-200' });
+  }
+  if (hasCodeMap.javascript) {
+    langs.push({ key: 'javascript', label: 'JS', style: 'bg-yellow-50 text-yellow-700 border-yellow-200' });
+  }
+
+  return langs.length > 0
+    ? langs
+    : [
+        { key: 'java', label: 'Java', style: 'bg-amber-50 text-amber-700 border-amber-200' },
+        { key: 'python', label: 'Python', style: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+      ];
+}
+
 export function ProblemList({ questions }: ProblemListProps) {
   const { attempts, bookmarkedIds, toggleBookmark, fetchProgress } = usePracticeStore();
   const [filterTopic, setFilterTopic] = useState<string>('all');
@@ -22,30 +59,30 @@ export function ProblemList({ questions }: ProblemListProps) {
     fetchProgress();
   }, [fetchProgress]);
 
-  // Extract unique topics for filtering
-  const topics = Array.from(new Set(questions.map(q => q.topic))).sort();
+  const topics = Array.from(new Set(questions.map((q) => q.subtopic || q.topic))).sort();
 
-  // Apply filters
-  const filteredQuestions = questions.filter(q => {
-    if (filterTopic !== 'all' && q.topic !== filterTopic) return false;
+  const filteredQuestions = questions.filter((q) => {
+    const qTopic = q.subtopic || q.topic;
+    if (filterTopic !== 'all' && qTopic !== filterTopic && q.topic !== filterTopic) return false;
     if (filterDifficulty !== 'all' && q.difficulty !== filterDifficulty) return false;
-    
+
     if (filterStatus !== 'all') {
       const attempt = attempts[q.id];
-      const isSolved = attempt?.status === 'solved' || attempt?.isCorrect;
+      const isSolved = attempt?.status === 'solved' || attempt?.isCorrect === true;
       if (filterStatus === 'solved' && !isSolved) return false;
       if (filterStatus === 'unsolved' && isSolved) return false;
     }
 
-    if (filterLanguage !== 'all' && q.type === 'sql' && filterLanguage !== 'sql') {
-      return false;
+    if (filterLanguage !== 'all') {
+      const supported = getSupportedLanguages(q).map((l) => l.key);
+      if (!supported.includes(filterLanguage)) return false;
     }
-    
+
     return true;
   });
 
   const getDifficultyColor = (diff: string) => {
-    switch(diff.toLowerCase()) {
+    switch (diff.toLowerCase()) {
       case 'easy': return 'text-emerald-600 bg-emerald-50 border-emerald-200';
       case 'medium': return 'text-amber-600 bg-amber-50 border-amber-200';
       case 'hard': return 'text-rose-600 bg-rose-50 border-rose-200';
@@ -66,18 +103,20 @@ export function ProblemList({ questions }: ProblemListProps) {
         <div className="flex items-center gap-2">
           <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Filters:</span>
         </div>
-        
-        <select 
-          value={filterTopic} 
+
+        <select
+          value={filterTopic}
           onChange={(e) => setFilterTopic(e.target.value)}
           className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 outline-none focus:border-blue-400 text-slate-700"
         >
           <option value="all">All Topics</option>
-          {topics.map(t => <option key={t} value={t}>{t}</option>)}
+          {topics.map((t) => (
+            <option key={t} value={t}>{t}</option>
+          ))}
         </select>
-        
-        <select 
-          value={filterDifficulty} 
+
+        <select
+          value={filterDifficulty}
           onChange={(e) => setFilterDifficulty(e.target.value)}
           className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 outline-none focus:border-blue-400 text-slate-700"
         >
@@ -86,9 +125,9 @@ export function ProblemList({ questions }: ProblemListProps) {
           <option value="Medium">Medium</option>
           <option value="Hard">Hard</option>
         </select>
-        
-        <select 
-          value={filterStatus} 
+
+        <select
+          value={filterStatus}
           onChange={(e) => setFilterStatus(e.target.value)}
           className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 outline-none focus:border-blue-400 text-slate-700"
         >
@@ -97,16 +136,16 @@ export function ProblemList({ questions }: ProblemListProps) {
           <option value="solved">Solved</option>
         </select>
 
-        <select 
-          value={filterLanguage} 
+        <select
+          value={filterLanguage}
           onChange={(e) => setFilterLanguage(e.target.value)}
           className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 outline-none focus:border-blue-400 text-slate-700"
         >
           <option value="all">Languages: All</option>
-          <option value="c">C (GCC)</option>
           <option value="java">Java (OpenJDK)</option>
-          <option value="cpp">C++ (STL)</option>
           <option value="python">Python</option>
+          <option value="cpp">C++ (STL)</option>
+          <option value="c">C (GCC)</option>
           <option value="javascript">JavaScript</option>
         </select>
 
@@ -121,9 +160,10 @@ export function ProblemList({ questions }: ProblemListProps) {
           const attempt = attempts[q.id];
           const isSolved = attempt?.status === 'solved' || attempt?.isCorrect === true;
           const isBookmarked = bookmarkedIds.includes(q.id);
+          const supportedLangs = getSupportedLanguages(q);
 
           return (
-            <div 
+            <div
               key={q.id}
               className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-sm hover:shadow-md hover:border-slate-300 transition-all flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-6 group"
             >
@@ -134,7 +174,9 @@ export function ProblemList({ questions }: ProblemListProps) {
                 ) : (
                   <Circle className="h-6 w-6 text-slate-200 shrink-0 group-hover:text-slate-300 transition-colors" />
                 )}
-                <span className="text-sm font-black text-slate-300 w-8 tabular-nums">#{q.number.toString().padStart(3, '0')}</span>
+                <span className="text-sm font-black text-slate-300 w-8 tabular-nums">
+                  #{q.number.toString().padStart(3, '0')}
+                </span>
               </div>
 
               {/* Center: Details */}
@@ -152,42 +194,38 @@ export function ProblemList({ questions }: ProblemListProps) {
                     {q.difficulty}
                   </span>
                 </div>
-                
+
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs font-medium text-slate-500">
                   <span className="flex items-center gap-1">
                     <Hash className="h-3.5 w-3.5 text-slate-400" />
-                    {q.topic} → {q.subtopic}
+                    {q.topic === q.subtopic ? q.topic : `${q.topic} → ${q.subtopic}`}
                   </span>
-                  {q.companies.length > 0 && (
+                  {q.companies && q.companies.length > 0 && (
                     <span className="flex items-center gap-1">
                       <Building2 className="h-3.5 w-3.5 text-slate-400" />
                       {q.companies.slice(0, 2).join(', ')}
-                      {q.companies.length > 2 && ' +'}
                     </span>
                   )}
 
                   {/* Languages Supported */}
                   <div className="flex items-center gap-1 pl-1">
-                    <span className="px-1.5 py-0.5 rounded text-[9px] font-bold font-mono bg-slate-100 text-slate-700 border border-slate-200">
-                      C
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded text-[9px] font-bold font-mono bg-amber-50 text-amber-700 border border-amber-200">
-                      Java
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded text-[9px] font-bold font-mono bg-blue-50 text-blue-700 border border-blue-200">
-                      C++
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded text-[9px] font-bold font-mono bg-emerald-50 text-emerald-700 border border-emerald-200">
-                      Python
-                    </span>
+                    {supportedLangs.map((lang) => (
+                      <span
+                        key={lang.key}
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold font-mono border ${lang.style}`}
+                      >
+                        {lang.label}
+                      </span>
+                    ))}
                   </div>
                 </div>
               </div>
 
               {/* Right: Actions */}
               <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-3 sm:pt-0 border-t sm:border-0 border-slate-100 mt-2 sm:mt-0">
-                <button 
+                <button
                   onClick={() => toggleBookmark(q.id)}
+                  aria-label="Bookmark question"
                   className="p-2 rounded-xl text-slate-400 hover:text-blue-500 hover:bg-blue-50 transition-colors"
                 >
                   {isBookmarked ? <BookmarkCheck className="h-5 w-5 text-blue-500" /> : <Bookmark className="h-5 w-5" />}
@@ -195,8 +233,8 @@ export function ProblemList({ questions }: ProblemListProps) {
                 <Link
                   href={`/practice/solve/${q.id}`}
                   className={`px-5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all shadow-sm ${
-                    isSolved 
-                      ? 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300' 
+                    isSolved
+                      ? 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300'
                       : 'bg-blue-600 hover:bg-blue-700 text-white'
                   }`}
                 >
@@ -207,13 +245,18 @@ export function ProblemList({ questions }: ProblemListProps) {
             </div>
           );
         })}
-        
+
         {filteredQuestions.length === 0 && (
           <div className="py-16 text-center border-2 border-dashed border-slate-200 rounded-3xl bg-slate-50">
-            <p className="text-slate-500 font-bold mb-2">No problems found</p>
-            <p className="text-slate-400 text-sm">Try adjusting your filters.</p>
-            <button 
-              onClick={() => { setFilterTopic('all'); setFilterDifficulty('all'); setFilterStatus('all'); }}
+            <p className="text-slate-700 font-bold mb-2">No questions match your current filters</p>
+            <p className="text-slate-500 text-sm">Try resetting topic, difficulty, status, or language filters.</p>
+            <button
+              onClick={() => {
+                setFilterTopic('all');
+                setFilterDifficulty('all');
+                setFilterStatus('all');
+                setFilterLanguage('all');
+              }}
               className="mt-4 px-4 py-2 bg-white border border-slate-200 rounded-lg text-sm font-semibold text-slate-700 hover:bg-slate-50 shadow-sm"
             >
               Clear Filters

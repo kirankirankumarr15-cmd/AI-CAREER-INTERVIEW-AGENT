@@ -8,15 +8,18 @@ import {
   decideNextGDTurn,
   validateGDReply,
   buildPersonaFallback,
+  buildStanceSentence,
 } from '@/lib/gd/stateMachine';
 
 const TurnRequestSchema = z.object({
   sessionId: z.string(),
+  turnId: z.string().optional(),
   topic: z.string(),
   studentContent: z.string().optional(),
   inputMethod: z.enum(['voice', 'text', 'system']).default('voice'),
   raisedHand: z.boolean().optional().default(false),
   silentSeconds: z.number().optional().default(0),
+  humanWindowExpired: z.boolean().optional().default(false),
   topicPack: z.any().optional(),
   recentTurns: z.array(
     z.object({
@@ -44,7 +47,8 @@ const BotReplySchema = z.object({
   stance_shift: z.boolean().optional(),
 });
 
-// Rate limit: max 1 auto-bot request per second per session
+// Idempotency cache by turnId + rate limit
+const seenTurnResponses = new Map<string, Record<string, unknown>>();
 const sessionRateMap = new Map<string, number>();
 
 async function generateWithTimeout<T>(fn: () => Promise<T | null>, ms = 8000): Promise<T | null> {
@@ -65,11 +69,28 @@ export async function POST(req: Request) {
       );
     }
 
-    const { sessionId, topic, studentContent, raisedHand, silentSeconds, recentTurns, participants } =
-      parsed.data;
+    const {
+      sessionId,
+      turnId,
+      topic,
+      studentContent,
+      raisedHand,
+      silentSeconds,
+      humanWindowExpired,
+      recentTurns,
+      participants,
+    } = parsed.data;
 
-    // Rate limit auto-bot calls (bypass if human explicitly interacted via submit/raiseHand)
-    if (!studentContent && !raisedHand) {
+    // Idempotency: return cached response if same turnId is posted twice
+    if (turnId) {
+      const cacheKey = `${sessionId}:${turnId}`;
+      const existing = seenTurnResponses.get(cacheKey);
+      if (existing) {
+        return NextResponse.json(existing);
+      }
+    }
+
+    if (!studentContent && !raisedHand && !humanWindowExpired) {
       const now = Date.now();
       const lastReq = sessionRateMap.get(sessionId) || 0;
       if (now - lastReq < 900) {
@@ -96,11 +117,10 @@ export async function POST(req: Request) {
     const bots: GDParticipant[] = participants.filter((p) => p.role === 'bot');
     const currentTurnIndex = recentTurns.length;
 
-    // Case 1: Human raised hand -> moderator grants the floor immediately
     if (raisedHand) {
       const modSpeech = `${human.name}, go ahead — you have the floor. Please share your perspective.`;
       const modTurn: GDTurn = {
-        id: `turn-${currentTurnIndex}-${Date.now()}`,
+        id: turnId || `turn-${currentTurnIndex}-${Date.now()}`,
         sessionId,
         participantId: moderator.id,
         speakerName: moderator.name,
@@ -114,7 +134,6 @@ export async function POST(req: Request) {
       return NextResponse.json({ nextTurn: modTurn, speaker: moderator, waitForHuman: true });
     }
 
-    // Cast recentTurns to GDTurn[] shape for Turn Manager
     const turnHistory = recentTurns.map((t, idx) => ({
       id: `hist-${idx}`,
       sessionId,
@@ -128,7 +147,6 @@ export async function POST(req: Request) {
       durationSeconds: 10,
     }));
 
-    // Check if human submitted copied or empty content
     const lastTurn = turnHistory[turnHistory.length - 1];
     if (studentContent && lastTurn?.speakerRole === 'human') {
       const lastMod = [...turnHistory].slice(0, -1).reverse().find((t) => t.speakerRole === 'moderator');
@@ -138,12 +156,12 @@ export async function POST(req: Request) {
       );
       if (isEmpty || isCopied) {
         const redirectTurn: GDTurn = {
-          id: `turn-${currentTurnIndex}-${Date.now()}`,
+          id: turnId || `turn-${currentTurnIndex}-${Date.now()}`,
           sessionId,
           participantId: moderator.id,
           speakerRole: 'moderator',
           speakerName: moderator.name,
-          content: `${human.name}, could you share your own perspective in your own words on "${topic}"?`,
+          content: `${human.name}, could you share your own perspective in your own words?`,
           inputMethod: 'system',
           turnIndex: currentTurnIndex,
           timestampMs: Date.now(),
@@ -160,7 +178,7 @@ export async function POST(req: Request) {
           },
           whatWorked: 'You stepped up to take the floor.',
           improveNext: 'Share your own original perspective instead of repeating the prompt.',
-          betterSample: `I believe ${topic.slice(0, 45)} requires balancing practical execution with measurable outcomes.`,
+          betterSample: 'In my view, balancing clear mentorship metrics with focused execution delivers the strongest outcomes.',
           flags: {
             offTopic: isEmpty,
             copiedText: isCopied,
@@ -170,27 +188,55 @@ export async function POST(req: Request) {
             oneSided: false,
           },
         };
-        return NextResponse.json({ nextTurn: redirectTurn, speaker: moderator, coachEvaluation, waitForHuman: true });
+        return NextResponse.json({
+          nextTurn: redirectTurn,
+          speaker: moderator,
+          coachEvaluation,
+          waitForHuman: true,
+        });
       }
     }
 
-    // Decide next speaker via deterministic Turn Manager
-    const decision = decideNextGDTurn(turnHistory, participants, { silentSeconds });
+    const decision = decideNextGDTurn(turnHistory, participants, {
+      silentSeconds,
+      humanWindowExpired,
+    });
 
     if (decision.intent === 'MODERATOR_NUDGE_HUMAN') {
       const nudgeTurn: GDTurn = {
-        id: `turn-${currentTurnIndex}-${Date.now()}`,
+        id: turnId || `turn-${currentTurnIndex}-${Date.now()}`,
         sessionId,
         participantId: moderator.id,
         speakerName: moderator.name,
         speakerRole: 'moderator',
         turnIndex: currentTurnIndex,
-        content: `${human.name}, we would love to hear your perspective. Would you like to add a point?`,
+        content: `${human.name}, would you like to add a point?`,
         inputMethod: 'system',
         timestampMs: Date.now(),
-        durationSeconds: 5,
+        durationSeconds: 4,
       };
       return NextResponse.json({ nextTurn: nudgeTurn, speaker: moderator, waitForHuman: true });
+    }
+
+    if (decision.intent === 'MODERATOR_TIMEOUT_RESUME' && humanWindowExpired) {
+      const resumeTurn: GDTurn = {
+        id: turnId || `turn-${currentTurnIndex}-${Date.now()}`,
+        sessionId,
+        participantId: moderator.id,
+        speakerName: moderator.name,
+        speakerRole: 'moderator',
+        turnIndex: currentTurnIndex,
+        content: "No problem, let's hear another view.",
+        inputMethod: 'system',
+        timestampMs: Date.now(),
+        durationSeconds: 3,
+      };
+      return NextResponse.json({
+        nextTurn: resumeTurn,
+        speaker: moderator,
+        missedHumanTurn: true,
+        waitForHuman: false,
+      });
     }
 
     if (decision.shouldWaitForHuman || !decision.speaker || decision.speaker.role !== 'bot') {
@@ -198,22 +244,26 @@ export async function POST(req: Request) {
     }
 
     const respondingBot = decision.speaker || bots[0];
+    const otherBot = bots.find((b) => b.name !== respondingBot.name);
     const lastNonMod = [...turnHistory].reverse().find((t) => t.speakerRole !== 'moderator');
     const referenceName =
-      decision.intent === 'RESPOND_TO_HUMAN'
-        ? human.name
-        : lastNonMod?.speakerName;
+      decision.intent === 'RESPOND_TO_HUMAN' ? human.name : lastNonMod?.speakerName;
+    const nextInviteName =
+      decision.intent === 'INITIATE' ? otherBot?.name || human.name : human.name;
+
+    const stanceSentence = buildStanceSentence(respondingBot.stance);
+    const stanceLabels = bots.map((b) => b.stance || '').filter(Boolean);
 
     const transcriptExcerpt = recentTurns
       .slice(-8)
       .map((t) => `${t.speakerName} (${t.speakerRole}): "${t.content}"`)
       .join('\n');
 
-    const systemPrompt = `You are ${respondingBot.name}, a fresher engineering candidate in a placement group discussion. You favour ${respondingBot.stance || 'a balanced practical approach'}. Speak naturally in 2-4 sentences, no markdown. Always do at least one of: refer to a specific earlier point by the speaker's name, give one concrete example, number or metric, or ask a short challenging question. Be respectful, never interrupt, never insult. Do not repeat points already made. Do not repeat your own earlier sentences. Do not reveal you are an AI or mention scoring.`;
+    const systemPrompt = `You are ${respondingBot.name}, a fresher engineering candidate in a placement group discussion. Your position is that ${stanceSentence}. Speak naturally in 2-4 sentences, no markdown. Never paste raw UI stance labels or repeat the full topic title verbatim. Do not start with "Building on ..." more than once per 5 messages; vary your opening naturally (agree, respectfully disagree, give a real-life example, ask a question to a named person, or extend). Never repeat earlier sentences or reveal you are an AI.`;
 
-    const botPrompt = `Topic: "${topic}"
+    const botPrompt = `Topic theme: "${topic}"
 Intent: ${decision.intent}
-${referenceName ? `Address / reference: ${referenceName}` : ''}
+${referenceName ? `Respond to ${referenceName}'s actual argument.` : `Open with your own view and invite ${nextInviteName} by name at the end.`}
 
 Recent messages:
 ${transcriptExcerpt || '(Opening turn)'}
@@ -235,7 +285,6 @@ Return ONLY valid JSON:
 
     let generatedContent: string | null = null;
 
-    // Try up to 2 attempts (initial + 1 retry) with Guard validation
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const raw = await generateWithTimeout(
@@ -262,7 +311,10 @@ Return ONLY valid JSON:
         });
 
         if (validated.success) {
-          const guard = validateGDReply(validated.data.text, humanLastText, earlierMessages);
+          const guard = validateGDReply(validated.data.text, humanLastText, earlierMessages, {
+            stanceLabels,
+            topicTitle: topic,
+          });
           if (guard.valid) {
             generatedContent = validated.data.text;
             break;
@@ -279,11 +331,13 @@ Return ONLY valid JSON:
         topic,
         intent: decision.intent,
         referenceName,
+        nextInviteName,
+        earlierMessages,
       });
     }
 
     const nextTurn: GDTurn = {
-      id: `turn-${currentTurnIndex}-${Date.now()}`,
+      id: turnId || `turn-${currentTurnIndex}-${Date.now()}`,
       sessionId,
       participantId: respondingBot.id,
       speakerName: respondingBot.name,
@@ -309,15 +363,21 @@ Return ONLY valid JSON:
           timestamp_ms: Date.now(),
         });
       } catch {
-        // Non-blocking persistence
+        // Non-blocking
       }
     }
 
-    return NextResponse.json({
+    const payload = {
       nextTurn,
       speaker: respondingBot,
       intent: decision.intent,
-    });
+    };
+
+    if (turnId) {
+      seenTurnResponses.set(`${sessionId}:${turnId}`, payload);
+    }
+
+    return NextResponse.json(payload);
   } catch (err) {
     console.error('[GD Turn API] Fatal error:', err);
     return NextResponse.json({ error: 'Failed to process discussion turn' }, { status: 500 });

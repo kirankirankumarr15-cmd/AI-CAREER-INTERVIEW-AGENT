@@ -230,22 +230,33 @@ export class OpenAIProvider implements AIProvider {
 // ─────────────────────────────────────────────────────────────
 // Gemini Dual-Provider Fallback Implementation
 // ─────────────────────────────────────────────────────────────
+let sharedGenAIKey = '';
+let sharedGenAI: GoogleGenerativeAI | null = null;
+
 export class GeminiProvider implements AIProvider {
   public name = 'gemini' as const;
   private genAI: GoogleGenerativeAI;
-  private preferredModels = [
-    process.env.GEMINI_MODEL || 'gemini-3.5-flash',
-    'gemini-3.8-flash',
-    'gemini-flash-latest',
-    'gemini-3.5-flash-lite',
-  ];
+  private preferredModels = Array.from(
+    new Set([
+      'gemini-3.5-flash-lite',
+      process.env.GEMINI_MODEL && process.env.GEMINI_MODEL !== 'gemini-3.8-flash'
+        ? process.env.GEMINI_MODEL
+        : 'gemini-3.5-flash',
+      'gemini-3.5-flash',
+      'gemini-flash-latest',
+    ])
+  );
 
   constructor() {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       throw new Error('GEMINI_API_KEY is not configured in server environment.');
     }
-    this.genAI = new GoogleGenerativeAI(apiKey);
+    if (!sharedGenAI || sharedGenAIKey !== apiKey) {
+      sharedGenAI = new GoogleGenerativeAI(apiKey);
+      sharedGenAIKey = apiKey;
+    }
+    this.genAI = sharedGenAI;
   }
 
   async *chatStream(params: {

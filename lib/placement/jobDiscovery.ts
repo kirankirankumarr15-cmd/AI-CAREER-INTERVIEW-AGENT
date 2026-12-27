@@ -1,4 +1,5 @@
 import 'server-only';
+import { fetchJSearchJobs } from '@/lib/jobs/jsearch';
 
 export interface JobSourceStatus {
   id: string;
@@ -88,6 +89,9 @@ const KNOWN_SKILLS = [
   'Docker', 'Kubernetes', 'AWS', 'Azure', 'GCP', 'Git', 'REST API', 'GraphQL', 'HTML', 'CSS',
   'Tailwind', 'Machine Learning', 'Data Analysis', 'Pandas', 'PyTorch', 'TensorFlow', 'QA', 'Testing',
   'Selenium', 'Playwright', 'CI/CD', 'Linux', 'Microservices', 'DSA',
+  'SIEM', 'SOC', 'OWASP', 'Nessus', 'Burp Suite', 'Nmap', 'Splunk', 'Wireshark',
+  'ISO 27001', 'NIST', 'IAM', 'Zero Trust', 'Firewall', 'Penetration Testing',
+  'Threat Hunting', 'Incident Response', 'Cloud Security', 'Network Security', 'AppSec', 'GRC',
 ];
 
 export function extractSkillsFromText(text: string): string[] {
@@ -141,6 +145,7 @@ const LEVER_BOARDS = ['atlassian', 'plaid', 'netflix'];
 
 export async function discoverRealJobs(options?: {
   query?: string;
+  synonymQueries?: string[];
   locations?: string[];
   maxResults?: number;
 }): Promise<{
@@ -148,84 +153,64 @@ export async function discoverRealJobs(options?: {
   sourcesChecked: Array<{ source: string; fetched: number; status: 'ok' | 'unavailable' }>;
 }> {
   const maxResults = Math.max(5, Math.min(options?.maxResults ?? 60, 120));
-  const query = (options?.query || '').toLowerCase();
+  const rawQuery = (options?.query || '').trim();
+  const query = rawQuery.toLowerCase();
+  const altSynonym = options?.synonymQueries?.[1] || options?.synonymQueries?.[0] || '';
+  const searchTerm = altSynonym && rawQuery && !altSynonym.toLowerCase().includes(query)
+    ? `${rawQuery} OR ${altSynonym}`
+    : rawQuery || 'fresher software developer';
   const locations = (options?.locations || []).map((l) => l.toLowerCase());
 
   const collected: DiscoveredJob[] = [];
   const sourcesChecked: Array<{ source: string; fetched: number; status: 'ok' | 'unavailable' }> = [];
 
-  // 0. RapidAPI JSearch (Authorized Live Job Search API for India & Global roles)
-  const rapidApiKey = process.env.RAPIDAPI_KEY;
-  if (rapidApiKey) {
-    const locHint = locations.length > 0 ? locations[0] : 'India';
-    const jsearchQuery = `${options?.query || 'fresher software developer'} in ${locHint}`.trim();
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 9000);
-    try {
-      const jsRes = await fetch(
-        `https://jsearch.p.rapidapi.com/search?query=${encodeURIComponent(jsearchQuery)}&page=1&num_pages=2`,
-        {
-          headers: {
-            'x-rapidapi-key': rapidApiKey,
-            'x-rapidapi-host': 'jsearch.p.rapidapi.com',
-          },
-          signal: ctrl.signal,
-        }
-      );
-      clearTimeout(timer);
-      if (jsRes.ok) {
-        const jsData = await jsRes.json();
-        const items = Array.isArray(jsData?.data) ? jsData.data : [];
-        for (const j of items) {
-          const desc = stripHtml(j.job_description || '');
-          const loc = [j.job_city, j.job_state, j.job_country].filter(Boolean).join(', ') || (j.job_is_remote ? 'Remote' : 'Unspecified');
-          const salary =
-            j.job_min_salary && j.job_max_salary
-              ? `${j.job_salary_currency || ''} ${j.job_min_salary} - ${j.job_max_salary} / ${j.job_salary_period || 'year'}`.trim()
-              : undefined;
-          collected.push({
-            id: `jsearch_${j.job_id || Math.random().toString(36).slice(2, 9)}`,
-            title: String(j.job_title || 'Software Developer'),
-            company: String(j.employer_name || 'Company'),
-            description: desc.slice(0, 2500),
-            requiredSkills: Array.isArray(j.job_required_skills) && j.job_required_skills.length > 0
-              ? j.job_required_skills.slice(0, 10)
-              : extractSkillsFromText(`${j.job_title} ${desc}`),
-            preferredSkills: [],
-            experienceRequirement: j.job_required_experience?.required_experience_in_months
-              ? `${Math.round(j.job_required_experience.required_experience_in_months / 12)} yrs`
-              : 'See description',
-            educationRequirement: 'See description',
-            cgpaMin: null,
-            backlogsAllowed: null,
-            salary,
-            location: loc,
-            workMode: j.job_is_remote ? 'remote' : inferWorkMode(loc, desc),
-            applicationDeadline: j.job_offer_expiration_datetime_utc || null,
-            postedAt: j.job_posted_at_datetime_utc || new Date().toISOString(),
-            applyUrl: String(j.job_apply_link || ''),
-            source: `RapidAPI JSearch (${j.job_publisher || 'Feed'})`,
-            applicationMethod: 'manual_external',
-            status: 'active',
-          });
-        }
-        sourcesChecked.push({ source: 'RapidAPI JSearch', fetched: items.length, status: 'ok' });
-      } else {
-        sourcesChecked.push({ source: 'RapidAPI JSearch', fetched: 0, status: 'unavailable' });
-      }
-    } catch {
-      clearTimeout(timer);
-      sourcesChecked.push({ source: 'RapidAPI JSearch', fetched: 0, status: 'unavailable' });
-    }
-  }
+  const kwList = [
+    ...rawQuery.toLowerCase().split(/\s+/).filter((w) => w.length >= 3),
+    ...(options?.synonymQueries || []).map((k) => k.toLowerCase()),
+  ];
 
-  // 0b. Serper Google Search API (Discovers public Greenhouse/Lever/Career job postings)
-  const serperKey = process.env.SERPER_API_KEY;
-  if (serperKey) {
+  const runJSearch = async () => {
+    if (!(process.env.JSEARCH_API_KEY || process.env.RAPIDAPI_KEY)) return;
+    const locHint = locations.length > 0 ? locations[0] : 'India';
+    const jsearchQuery = `${rawQuery || 'fresher software developer'} in ${locHint}`.trim();
+    const jsResult = await fetchJSearchJobs({ query: jsearchQuery, country: 'in', numPages: 1 });
+    if (jsResult.ok) {
+      for (const j of jsResult.jobs) {
+        collected.push({
+          id: `jsearch_${j.id}`,
+          title: j.title,
+          company: j.company,
+          description: j.snippet,
+          requiredSkills: extractSkillsFromText(`${j.title} ${j.snippet}`),
+          preferredSkills: [],
+          experienceRequirement: 'See description',
+          educationRequirement: 'See description',
+          cgpaMin: null,
+          backlogsAllowed: null,
+          salary: j.salary || undefined,
+          location: j.location,
+          workMode: j.remote ? 'remote' : inferWorkMode(j.location, j.snippet),
+          applicationDeadline: null,
+          postedAt: j.posted_at || new Date().toISOString(),
+          applyUrl: j.apply_url,
+          source: `JSearch (${j.publisher || jsResult.provider})`,
+          applicationMethod: 'manual_external',
+          status: 'active',
+        });
+      }
+      sourcesChecked.push({ source: 'JSearch Live API', fetched: jsResult.jobs.length, status: 'ok' });
+    } else {
+      sourcesChecked.push({ source: 'JSearch Live API', fetched: 0, status: 'unavailable' });
+    }
+  };
+
+  const runSerper = async () => {
+    const serperKey = process.env.SERPER_API_KEY;
+    if (!serperKey) return;
     const locHint = locations.length > 0 ? locations.join(' OR ') : 'Bangalore Hyderabad Pune Remote';
     const q = `${options?.query || 'fresher software developer'} (${locHint}) (site:boards.greenhouse.io OR site:jobs.lever.co OR site:jobs.ashbyhq.com)`;
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 7000);
+    const timer = setTimeout(() => ctrl.abort(), 5000);
     try {
       const sRes = await fetch('https://google.serper.dev/search', {
         method: 'POST',
@@ -274,160 +259,191 @@ export async function discoverRealJobs(options?: {
       clearTimeout(timer);
       sourcesChecked.push({ source: 'Serper Public Job Search', fetched: 0, status: 'unavailable' });
     }
-  }
+  };
 
-  // 1. Remotive Public Software Dev Feed
-  const remotive = await fetchJsonWithTimeout('https://remotive.com/api/remote-jobs?category=software-dev&limit=35');
-  if (remotive && Array.isArray(remotive.jobs)) {
-    let count = 0;
-    for (const j of remotive.jobs) {
-      const desc = stripHtml(j.description || '');
-      collected.push({
-        id: `remotive_${j.id}`,
-        title: String(j.title || 'Software Developer'),
-        company: String(j.company_name || 'Company'),
-        description: desc.slice(0, 2500),
-        requiredSkills: extractSkillsFromText(`${j.title} ${desc}`),
-        preferredSkills: Array.isArray(j.tags) ? j.tags.slice(0, 5) : [],
-        experienceRequirement: desc.toLowerCase().includes('intern') ? 'Internship / Fresher' : 'Not specified',
-        educationRequirement: 'Bachelor / Engineering (or equivalent)',
-        cgpaMin: null,
-        backlogsAllowed: null,
-        salary: j.salary || undefined,
-        location: String(j.candidate_required_location || 'Remote'),
-        workMode: 'remote',
-        applicationDeadline: null,
-        postedAt: j.publication_date || new Date().toISOString(),
-        applyUrl: String(j.url || ''),
-        source: 'Remotive Public API',
-        applicationMethod: 'manual_external',
-        status: 'active',
-      });
-      count += 1;
-    }
-    sourcesChecked.push({ source: 'Remotive Public API', fetched: count, status: 'ok' });
-  } else {
-    sourcesChecked.push({ source: 'Remotive Public API', fetched: 0, status: 'unavailable' });
-  }
-
-  // 2. Arbeitnow Public Job Board API
-  const arbeitnow = await fetchJsonWithTimeout('https://www.arbeitnow.com/api/job-board-api');
-  if (arbeitnow && Array.isArray(arbeitnow.data)) {
-    let count = 0;
-    for (const j of arbeitnow.data.slice(0, 35)) {
-      const desc = stripHtml(j.description || '');
-      collected.push({
-        id: `arbeitnow_${j.slug || Math.random().toString(36).slice(2, 9)}`,
-        title: String(j.title || 'Software Engineer'),
-        company: String(j.company_name || 'Company'),
-        description: desc.slice(0, 2500),
-        requiredSkills: extractSkillsFromText(`${j.title} ${desc}`),
-        preferredSkills: Array.isArray(j.tags) ? j.tags.slice(0, 5) : [],
-        experienceRequirement: desc.toLowerCase().includes('junior') || desc.toLowerCase().includes('fresher') ? '0-2 years / Fresher' : 'Not specified',
-        educationRequirement: 'Not specified',
-        cgpaMin: null,
-        backlogsAllowed: null,
-        location: String(j.location || (j.remote ? 'Remote' : 'Unspecified')),
-        workMode: j.remote ? 'remote' : inferWorkMode(String(j.location || ''), desc),
-        applicationDeadline: null,
-        postedAt: j.created_at ? new Date(Number(j.created_at) * 1000).toISOString() : new Date().toISOString(),
-        applyUrl: String(j.url || ''),
-        source: 'Arbeitnow Public API',
-        applicationMethod: 'manual_external',
-        status: 'active',
-      });
-      count += 1;
-    }
-    sourcesChecked.push({ source: 'Arbeitnow Public API', fetched: count, status: 'ok' });
-  } else {
-    sourcesChecked.push({ source: 'Arbeitnow Public API', fetched: 0, status: 'unavailable' });
-  }
-
-  // 3. Greenhouse Public Job Boards API (parallel)
-  const ghResults = await Promise.all(
-    GREENHOUSE_BOARDS.map(async (board) => {
-      const data = await fetchJsonWithTimeout(`https://boards-api.greenhouse.io/v1/boards/${board}/jobs?content=true`, 7000);
-      return { board, data };
-    })
-  );
-  for (const { board, data } of ghResults) {
-    if (data && Array.isArray(data.jobs)) {
+  const runRemotive = async () => {
+    const cleanSearch = rawQuery.replace(/\([^)]*\)/g, '').trim();
+    const remotiveSearchTerm = query.includes('security') || query.includes('cyber')
+      ? 'security'
+      : query.includes('data')
+      ? 'data'
+      : cleanSearch;
+    const remotiveUrl =
+      !remotiveSearchTerm || query.includes('software developer') || query.includes('full stack')
+        ? 'https://remotive.com/api/remote-jobs?category=software-dev&limit=35'
+        : `https://remotive.com/api/remote-jobs?search=${encodeURIComponent(remotiveSearchTerm)}&limit=40`;
+    const remotive = await fetchJsonWithTimeout(remotiveUrl, 5000);
+    if (remotive && Array.isArray(remotive.jobs)) {
       let count = 0;
-      for (const j of data.jobs.slice(0, 15)) {
-        const desc = stripHtml(j.content || '');
-        const loc = String(j.location?.name || 'Global');
+      for (const j of remotive.jobs) {
+        const desc = stripHtml(j.description || '');
         collected.push({
-          id: `gh_${board}_${j.id}`,
-          title: String(j.title || 'Engineer'),
-          company: board.charAt(0).toUpperCase() + board.slice(1),
-          description: desc.slice(0, 2500) || String(j.title),
+          id: `remotive_${j.id}`,
+          title: String(j.title || 'Software Developer'),
+          company: String(j.company_name || 'Company'),
+          description: desc.slice(0, 2500),
           requiredSkills: extractSkillsFromText(`${j.title} ${desc}`),
-          preferredSkills: [],
-          experienceRequirement: /intern|new grad|early career|entry|fresher|junior/i.test(String(j.title))
-            ? 'Early Career / Fresher'
-            : 'See job description',
-          educationRequirement: 'Bachelor in CS/Engineering or equivalent',
+          preferredSkills: Array.isArray(j.tags) ? j.tags.slice(0, 5) : [],
+          experienceRequirement: desc.toLowerCase().includes('intern') ? 'Internship / Fresher' : 'Not specified',
+          educationRequirement: 'Bachelor / Engineering (or equivalent)',
           cgpaMin: null,
           backlogsAllowed: null,
-          location: loc,
-          workMode: inferWorkMode(loc, desc),
+          salary: j.salary || undefined,
+          location: String(j.candidate_required_location || 'Remote'),
+          workMode: 'remote',
           applicationDeadline: null,
-          postedAt: j.updated_at || new Date().toISOString(),
-          applyUrl: String(j.absolute_url || ''),
-          source: `Greenhouse (${board})`,
+          postedAt: j.publication_date || new Date().toISOString(),
+          applyUrl: String(j.url || ''),
+          source: 'Remotive Public API',
           applicationMethod: 'manual_external',
           status: 'active',
         });
         count += 1;
       }
-      sourcesChecked.push({ source: `Greenhouse (${board})`, fetched: count, status: 'ok' });
+      sourcesChecked.push({ source: 'Remotive Public API', fetched: count, status: 'ok' });
     } else {
-      sourcesChecked.push({ source: `Greenhouse (${board})`, fetched: 0, status: 'unavailable' });
+      sourcesChecked.push({ source: 'Remotive Public API', fetched: 0, status: 'unavailable' });
     }
-  }
+  };
 
-  // 4. Lever Public Postings API (parallel)
-  const leverResults = await Promise.all(
-    LEVER_BOARDS.map(async (board) => {
-      const data = await fetchJsonWithTimeout(`https://api.lever.co/v0/postings/${board}?mode=json`, 7000);
-      return { board, data };
-    })
-  );
-  for (const { board, data } of leverResults) {
-    if (Array.isArray(data)) {
+  const runArbeitnow = async () => {
+    const arbeitnow = await fetchJsonWithTimeout('https://www.arbeitnow.com/api/job-board-api', 5000);
+    if (arbeitnow && Array.isArray(arbeitnow.data)) {
       let count = 0;
-      for (const j of data.slice(0, 15)) {
-        const desc = stripHtml(j.descriptionPlain || j.description || '');
-        const loc = String(j.categories?.location || 'Global');
+      for (const j of arbeitnow.data.slice(0, 35)) {
+        const desc = stripHtml(j.description || '');
         collected.push({
-          id: `lever_${board}_${j.id}`,
-          title: String(j.text || 'Engineer'),
-          company: board.charAt(0).toUpperCase() + board.slice(1),
-          description: desc.slice(0, 2500) || String(j.text),
-          requiredSkills: extractSkillsFromText(`${j.text} ${desc}`),
-          preferredSkills: [],
-          experienceRequirement: /intern|new grad|associate|junior|entry/i.test(String(j.text))
-            ? 'Early Career / Entry'
-            : 'See job description',
-          educationRequirement: 'See job description',
+          id: `arbeitnow_${j.slug || Math.random().toString(36).slice(2, 9)}`,
+          title: String(j.title || 'Software Engineer'),
+          company: String(j.company_name || 'Company'),
+          description: desc.slice(0, 2500),
+          requiredSkills: extractSkillsFromText(`${j.title} ${desc}`),
+          preferredSkills: Array.isArray(j.tags) ? j.tags.slice(0, 5) : [],
+          experienceRequirement: desc.toLowerCase().includes('junior') || desc.toLowerCase().includes('fresher') ? '0-2 years / Fresher' : 'Not specified',
+          educationRequirement: 'Not specified',
           cgpaMin: null,
           backlogsAllowed: null,
-          location: loc,
-          workMode: inferWorkMode(loc, desc),
+          location: String(j.location || (j.remote ? 'Remote' : 'Unspecified')),
+          workMode: j.remote ? 'remote' : inferWorkMode(String(j.location || ''), desc),
           applicationDeadline: null,
-          postedAt: j.createdAt ? new Date(j.createdAt).toISOString() : new Date().toISOString(),
-          applyUrl: String(j.hostedUrl || j.applyUrl || ''),
-          source: `Lever (${board})`,
+          postedAt: j.created_at ? new Date(Number(j.created_at) * 1000).toISOString() : new Date().toISOString(),
+          applyUrl: String(j.url || ''),
+          source: 'Arbeitnow Public API',
           applicationMethod: 'manual_external',
           status: 'active',
         });
         count += 1;
       }
-      sourcesChecked.push({ source: `Lever (${board})`, fetched: count, status: 'ok' });
+      sourcesChecked.push({ source: 'Arbeitnow Public API', fetched: count, status: 'ok' });
     } else {
-      sourcesChecked.push({ source: `Lever (${board})`, fetched: 0, status: 'unavailable' });
+      sourcesChecked.push({ source: 'Arbeitnow Public API', fetched: 0, status: 'unavailable' });
     }
-  }
+  };
+
+  const runGreenhouse = async () => {
+    const ghResults = await Promise.all(
+      GREENHOUSE_BOARDS.map(async (board) => {
+        const data = await fetchJsonWithTimeout(`https://boards-api.greenhouse.io/v1/boards/${board}/jobs?content=true`, 5000);
+        return { board, data };
+      })
+    );
+    for (const { board, data } of ghResults) {
+      if (data && Array.isArray(data.jobs)) {
+        let count = 0;
+        const prioritized = kwList.length > 0
+          ? data.jobs.filter((j: any) => kwList.some((k) => `${j.title || ''} ${j.content || ''}`.toLowerCase().includes(k)))
+          : data.jobs;
+        const toTake = (prioritized.length > 0 ? prioritized : data.jobs).slice(0, 25);
+        for (const j of toTake) {
+          const desc = stripHtml(j.content || '');
+          const loc = String(j.location?.name || 'Global');
+          collected.push({
+            id: `gh_${board}_${j.id}`,
+            title: String(j.title || 'Engineer'),
+            company: board.charAt(0).toUpperCase() + board.slice(1),
+            description: desc.slice(0, 2500) || String(j.title),
+            requiredSkills: extractSkillsFromText(`${j.title} ${desc}`),
+            preferredSkills: [],
+            experienceRequirement: /intern|new grad|early career|entry|fresher|junior/i.test(String(j.title))
+              ? 'Early Career / Fresher'
+              : 'See job description',
+            educationRequirement: 'Bachelor in CS/Engineering or equivalent',
+            cgpaMin: null,
+            backlogsAllowed: null,
+            location: loc,
+            workMode: inferWorkMode(loc, desc),
+            applicationDeadline: null,
+            postedAt: j.updated_at || new Date().toISOString(),
+            applyUrl: String(j.absolute_url || ''),
+            source: `Greenhouse (${board})`,
+            applicationMethod: 'manual_external',
+            status: 'active',
+          });
+          count += 1;
+        }
+        sourcesChecked.push({ source: `Greenhouse (${board})`, fetched: count, status: 'ok' });
+      } else {
+        sourcesChecked.push({ source: `Greenhouse (${board})`, fetched: 0, status: 'unavailable' });
+      }
+    }
+  };
+
+  const runLever = async () => {
+    const leverResults = await Promise.all(
+      LEVER_BOARDS.map(async (board) => {
+        const data = await fetchJsonWithTimeout(`https://api.lever.co/v0/postings/${board}?mode=json`, 5000);
+        return { board, data };
+      })
+    );
+    for (const { board, data } of leverResults) {
+      if (Array.isArray(data)) {
+        let count = 0;
+        const prioritized = kwList.length > 0
+          ? data.filter((j: any) => kwList.some((k) => `${j.text || ''} ${j.descriptionPlain || ''}`.toLowerCase().includes(k)))
+          : data;
+        const toTake = (prioritized.length > 0 ? prioritized : data).slice(0, 25);
+        for (const j of toTake) {
+          const desc = stripHtml(j.descriptionPlain || j.description || '');
+          const loc = String(j.categories?.location || 'Global');
+          collected.push({
+            id: `lever_${board}_${j.id}`,
+            title: String(j.text || 'Engineer'),
+            company: board.charAt(0).toUpperCase() + board.slice(1),
+            description: desc.slice(0, 2500) || String(j.text),
+            requiredSkills: extractSkillsFromText(`${j.text} ${desc}`),
+            preferredSkills: [],
+            experienceRequirement: /intern|new grad|associate|junior|entry/i.test(String(j.text))
+              ? 'Early Career / Entry'
+              : 'See job description',
+            educationRequirement: 'See job description',
+            cgpaMin: null,
+            backlogsAllowed: null,
+            location: loc,
+            workMode: inferWorkMode(loc, desc),
+            applicationDeadline: null,
+            postedAt: j.createdAt ? new Date(j.createdAt).toISOString() : new Date().toISOString(),
+            applyUrl: String(j.hostedUrl || j.applyUrl || ''),
+            source: `Lever (${board})`,
+            applicationMethod: 'manual_external',
+            status: 'active',
+          });
+          count += 1;
+        }
+        sourcesChecked.push({ source: `Lever (${board})`, fetched: count, status: 'ok' });
+      } else {
+        sourcesChecked.push({ source: `Lever (${board})`, fetched: 0, status: 'unavailable' });
+      }
+    }
+  };
+
+  await Promise.allSettled([
+    runJSearch(),
+    runSerper(),
+    runRemotive(),
+    runArbeitnow(),
+    runGreenhouse(),
+    runLever(),
+  ]);
 
   // Deduplicate by applyUrl + title + company
   const seen = new Set<string>();

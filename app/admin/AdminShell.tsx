@@ -56,6 +56,7 @@ const ADMIN_NAV_SECTIONS: NavSection[] = [
     title: 'KNOWLEDGE BASE',
     items: [
       { label: 'Knowledge Management', href: '/admin/knowledge', icon: BookOpen },
+      { label: 'Practice Bank Review', href: '/admin/practice', icon: BookOpen },
     ],
   },
   {

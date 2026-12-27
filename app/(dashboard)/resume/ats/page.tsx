@@ -28,6 +28,7 @@ import {
   RefreshCw,
   Info,
   Save,
+  Trash2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { ATSAnalysisResult } from '@/lib/resume/ats-engine';
@@ -481,17 +482,42 @@ export default function AtsAnalyzerPage() {
                 {savedVersions.length === 0 ? (
                   <p className="text-xs text-slate-500 italic">No saved versions found. Create one in the Builder.</p>
                 ) : (
-                  <select
-                    value={selectedVersionId}
-                    onChange={(e) => setSelectedVersionId(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-600"
-                  >
-                    {savedVersions.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.name} ({v.template.replace(/_/g, ' ')})
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={selectedVersionId}
+                      onChange={(e) => setSelectedVersionId(e.target.value)}
+                      className="flex-1 min-w-0 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-600"
+                    >
+                      {savedVersions.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name} ({v.template.replace(/_/g, ' ')})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      title="Delete saved version"
+                      aria-label="Delete saved version"
+                      onClick={async () => {
+                        if (!selectedVersionId || !confirm('Delete this saved resume version?')) return;
+                        try {
+                          const res = await fetch(`/api/resume/versions/${encodeURIComponent(selectedVersionId)}`, {
+                            method: 'DELETE',
+                          });
+                          if (res.ok) {
+                            const remaining = savedVersions.filter((v) => v.id !== selectedVersionId);
+                            setSavedVersions(remaining);
+                            setSelectedVersionId(remaining[0]?.id || '');
+                          }
+                        } catch {
+                          setAnalysisError('Could not delete saved resume version.');
+                        }
+                      }}
+                      className="p-2 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 shrink-0"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
                 )}
               </div>
             )}
@@ -505,9 +531,26 @@ export default function AtsAnalyzerPage() {
                   <input type="file" accept=".txt,.pdf,.docx,.png,.jpg,.jpeg,.webp" onChange={handleFileUpload} className="hidden" />
                 </label>
                 {uploadedFileName && (
-                  <div className="flex items-center justify-between text-xs font-medium text-slate-700 bg-slate-100 px-3 py-2 rounded-lg">
-                    <span className="truncate">{uploadedFileName}</span>
-                    <CheckCircle2 className="h-4 w-4 text-blue-600 shrink-0" />
+                  <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-700 bg-slate-100 px-3 py-2 rounded-lg">
+                    <span className="truncate flex-1">{uploadedFileName}</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <CheckCircle2 className="h-4 w-4 text-blue-600" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (uploadedImageUrl) URL.revokeObjectURL(uploadedImageUrl);
+                          setUploadedFileName('');
+                          setUploadedImageUrl(null);
+                          setUploadedResumeText('');
+                          setAnalysisError(null);
+                        }}
+                        title="Delete uploaded file"
+                        aria-label="Delete uploaded file"
+                        className="p-1 rounded-md text-rose-600 hover:bg-rose-100 transition-colors"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>

@@ -5,14 +5,32 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
+    const cookieStore = await cookies().catch(() => null);
+    const hasSb = (cookieStore?.getAll() || []).some(
+      (c) =>
+        c.name.startsWith('sb-') &&
+        c.name.includes('-auth-token') &&
+        c.name !== 'sb-careerpilot-auth-token' &&
+        Boolean(c.value && c.value.trim() !== '' && c.value !== 'demo')
+    );
+    if (!hasSb) {
+      return NextResponse.json({ messages: [], isGuest: true });
+    }
+
     const supabase = await createClient();
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
+    const { data: { user }, error: authError } = await Promise.race([
+      supabase.auth.getUser(),
+      new Promise<{ data: { user: null }; error: Error }>((resolve) =>
+        setTimeout(() => resolve({ data: { user: null }, error: new Error('timeout') }), 800)
+      ),
+    ]);
 
     if (authError || !user) {
       return NextResponse.json({ messages: [], isGuest: true });

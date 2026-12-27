@@ -34,7 +34,7 @@ export async function GET() {
   const userId = authUser?.id || 'student-demo';
   return NextResponse.json({
     tasks: placementStore.listAgentTasks(userId, 20),
-    auditLogs: placementStore.listAuditLogs(userId, 30),
+    auditLogs: placementStore.listAuditLogs(userId, { limit: 30 }).events,
   });
 }
 

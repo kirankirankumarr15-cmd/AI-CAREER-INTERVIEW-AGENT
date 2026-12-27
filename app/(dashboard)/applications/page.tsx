@@ -1,19 +1,21 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { prepareAndOpenJob } from '@/lib/jobs/prepareNavigation';
 import { useProfileStore } from '@/store/useProfileStore';
-import { rankAndFilterJobs } from '@/lib/jobs/relevance';
+import { AuditTrailCard } from '@/components/applications/AuditTrailCard';
 import {
   CheckCircle2,
   ShieldCheck,
   ExternalLink,
   FileText,
   X,
-  Activity,
   Plus,
   Settings2,
+  RotateCcw,
+  AlertTriangle,
+  Sparkles,
 } from 'lucide-react';
 
 const ALL_STATUSES = [
@@ -35,17 +37,22 @@ const ALL_STATUSES = [
 
 export default function ApplicationsPage() {
   const router = useRouter();
-  const { profile, skills } = useProfileStore();
+  const { profile, skills, updateProfile } = useProfileStore();
   const [hideSenior, setHideSenior] = useState(true);
   const [locationFilter, setLocationFilter] = useState<'all' | 'india' | 'remote'>('all');
   const [preparingJobId, setPreparingJobId] = useState<string | null>(null);
+  const busyJobRef = useRef<Set<string>>(new Set());
+  const [auditRefreshToken, setAuditRefreshToken] = useState(0);
+  const [fewMatches, setFewMatches] = useState(false);
+  const [nearbyRoles, setNearbyRoles] = useState<string[]>([]);
+  const [jobsError, setJobsError] = useState<string | null>(null);
+  const [jobsLoading, setJobsLoading] = useState(true);
   const [showAllCompaniesModal, setShowAllCompaniesModal] = useState(false);
   const [companySearch, setCompanySearch] = useState('');
   const [companySort, setCompanySort] = useState<'roles' | 'az'>('roles');
   const [selectedCompanyFilter, setSelectedCompanyFilter] = useState<string | null>(null);
   const [applications, setApplications] = useState<any[]>([]);
   const [liveJobs, setLiveJobs] = useState<any[]>([]);
-  const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [rules, setRules] = useState<any>({
     autonomyMode: 'approval',
     maxApplications: 25,
@@ -62,40 +69,86 @@ export default function ApplicationsPage() {
   const [newUrl, setNewUrl] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
 
+  const activeRole = (profile.targetRole || 'Software Developer (SDE)').trim();
+
+  const loadJobsForRole = useCallback(
+    async (roleQuery: string, forceDiscover = false) => {
+      setJobsLoading(true);
+      setJobsError(null);
+      try {
+        const params = new URLSearchParams({
+          targetRole: roleQuery,
+          locationFilter,
+          hideSenior: String(hideSenior),
+        });
+        const cachedRes = await fetch(`/api/jobs/discover?${params.toString()}`, {
+          cache: 'no-store',
+        });
+        const cachedData = await cachedRes.json().catch(() => ({}));
+        const cachedJobs = Array.isArray(cachedData.jobs) ? cachedData.jobs : [];
+
+        const cacheRoleKey = `careerpilot_jobs_role_${roleQuery.toLowerCase()}`;
+        const lastFetched = Number(localStorage.getItem(cacheRoleKey) || '0');
+        const isStale = Date.now() - lastFetched > 30 * 60 * 1000;
+
+        if (!forceDiscover && cachedJobs.length > 0 && !isStale) {
+          setLiveJobs(cachedJobs.slice(0, 24));
+          setFewMatches(Boolean(cachedData.fewMatches));
+          setNearbyRoles(Array.isArray(cachedData.nearbyRoles) ? cachedData.nearbyRoles : []);
+          for (const j of cachedJobs.slice(0, 6)) {
+            router.prefetch(`/apply/prepare/${encodeURIComponent(j.id)}`);
+          }
+          return;
+        }
+
+        const discoverRes = await fetch('/api/jobs/discover', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            targetRole: roleQuery,
+            query: roleQuery,
+            locationFilter,
+            hideSenior,
+            maxResults: 80,
+            student: {
+              fullName: profile.fullName,
+              skills: skills.map((s) => s.name),
+              preferredLocations: profile.preferredLocations,
+              targetRoles: [roleQuery],
+            },
+          }),
+        });
+        const dData = await discoverRes.json().catch(() => ({}));
+        if (!discoverRes.ok) {
+          throw new Error(dData.error || 'Could not load relevant jobs.');
+        }
+
+        const freshJobs = Array.isArray(dData.jobs) ? dData.jobs : [];
+        setLiveJobs(freshJobs.slice(0, 24));
+        setFewMatches(Boolean(dData.fewMatches));
+        setNearbyRoles(Array.isArray(dData.nearbyRoles) ? dData.nearbyRoles : []);
+        localStorage.setItem(cacheRoleKey, String(Date.now()));
+        for (const j of freshJobs.slice(0, 6)) {
+          router.prefetch(`/apply/prepare/${encodeURIComponent(j.id)}`);
+        }
+      } catch (err: unknown) {
+        setJobsError(err instanceof Error ? err.message : 'Could not load relevant jobs.');
+      } finally {
+        setJobsLoading(false);
+      }
+    },
+    [hideSenior, locationFilter, profile.fullName, profile.preferredLocations, router, skills]
+  );
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [appRes, jobsRes] = await Promise.all([
-        fetch('/api/applications', { cache: 'no-store' }),
-        fetch('/api/jobs/discover', { cache: 'no-store' }),
-      ]);
+      const appRes = await fetch('/api/applications', { cache: 'no-store' });
       if (appRes.ok) {
         const data = await appRes.json();
         setApplications(data.applications || []);
-        setAuditLogs(data.auditLogs || []);
         if (data.automationRules) setRules(data.automationRules);
-      }
-      if (jobsRes.ok) {
-        const jData = await jobsRes.json();
-        const cached = jData.jobs || [];
-        const lastFetched = Number(localStorage.getItem('careerpilot_jobs_last_fetched_at') || '0');
-        const isStale12h = Date.now() - lastFetched > 12 * 60 * 60 * 1000;
-        if (cached.length > 0 && !isStale12h) {
-          setLiveJobs(cached.slice(0, 12));
-        } else {
-          const discoverRes = await fetch('/api/jobs/discover', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ query: 'Software Developer', maxResults: 20 }),
-          });
-          if (discoverRes.ok) {
-            const dData = await discoverRes.json();
-            setLiveJobs((dData.jobs || []).slice(0, 12));
-            localStorage.setItem('careerpilot_jobs_last_fetched_at', String(Date.now()));
-          } else if (cached.length > 0) {
-            setLiveJobs(cached.slice(0, 12));
-          }
-        }
+        setAuditRefreshToken((t) => t + 1);
       }
     } finally {
       setLoading(false);
@@ -103,22 +156,12 @@ export default function ApplicationsPage() {
   }, []);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   useEffect(() => {
-    if (!profile.targetRole) return;
-    fetch('/api/jobs/discover', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query: profile.targetRole, maxResults: 20 }),
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (d?.jobs) setLiveJobs(d.jobs.slice(0, 12));
-      })
-      .catch(() => {});
-  }, [profile.targetRole]);
+    void loadJobsForRole(activeRole, false);
+  }, [activeRole, loadJobsForRole]);
 
   async function updateStatus(id: string, status: string) {
     const res = await fetch('/api/applications', {
@@ -410,66 +453,214 @@ export default function ApplicationsPage() {
       )}
 
       {/* Live Job Applications Ready to Apply */}
-      {liveJobs.length > 0 && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-3">
-          <h2 className="text-sm font-bold text-slate-900">Live Job Opportunities ({liveJobs.length})</h2>
-          <div className="grid md:grid-cols-2 gap-3">
-            {liveJobs.map((job) => (
-              <div key={job.id} className="border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-3">
-                <div>
-                  <div className="text-xs font-bold text-blue-600">{job.company}</div>
-                  <div className="text-sm font-extrabold text-slate-900">{job.title}</div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">{job.location} • {job.source}</div>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    onClick={() =>
-                      prepareAndOpenJob({
-                        job,
-                        router,
-                        autonomyMode: rules.autonomyMode,
-                        status: 'Awaiting Approval',
-                        onError: (msg) => setNotice(msg),
-                      })
-                    }
-                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
-                  >
-                    Prepare
-                  </button>
-                  <a
-                    href={
-                      job.applyUrl ||
-                      `https://www.google.com/search?q=${encodeURIComponent(`${job.company} ${job.title} apply`)}`
-                    }
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1"
-                  >
-                    Apply Now <ExternalLink className="h-3 w-3" />
-                  </a>
-                </div>
-              </div>
-            ))}
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">
+              Live Job Opportunities ({liveJobs.length}) — {activeRole}
+            </h2>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Filtered by your Target Role keywords, last 60 days, and verified application URLs
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              value={locationFilter}
+              onChange={(e) => setLocationFilter(e.target.value as 'all' | 'india' | 'remote')}
+              className="rounded-lg border border-slate-200 px-2.5 py-1.5 font-semibold text-slate-700"
+              aria-label="Location filter"
+            >
+              <option value="all">All Locations (India &amp; Remote preferred)</option>
+              <option value="india">India Only</option>
+              <option value="remote">Remote Friendly</option>
+            </select>
+            <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-700 font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={hideSenior}
+                onChange={(e) => setHideSenior(e.target.checked)}
+              />
+              Hide Senior
+            </label>
+            <button
+              type="button"
+              onClick={() => void loadJobsForRole(activeRole, true)}
+              disabled={jobsLoading}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold inline-flex items-center gap-1 disabled:opacity-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> Refresh
+            </button>
           </div>
         </div>
-      )}
 
-      {/* Audit Trail */}
-      {auditLogs.length > 0 && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-3">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-            <Activity className="h-4 w-4 text-blue-600" /> Agent &amp; Application Audit Trail
-          </h2>
-          <div className="space-y-1.5 max-h-48 overflow-auto">
-            {auditLogs.slice(0, 15).map((log) => (
-              <div key={log.id} className="text-[11px] bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 flex items-center justify-between gap-2">
-                <span className="font-semibold text-slate-700">{log.action}</span>
-                <span className="text-slate-400">{String(log.created_at).slice(0, 19).replace('T', ' ')}</span>
+        {jobsError && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700 flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5">
+              <AlertTriangle className="h-4 w-4 shrink-0" /> {jobsError}
+            </span>
+            <button
+              type="button"
+              onClick={() => void loadJobsForRole(activeRole, true)}
+              className="px-3 py-1 rounded-lg bg-rose-600 text-white font-bold"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {!jobsLoading && fewMatches && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-3.5 space-y-2">
+            <div className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
+              <Sparkles className="h-4 w-4 text-amber-600" />
+              Fewer than 3 live jobs matched &ldquo;{activeRole}&rdquo; across connected feeds right now. Showing only genuine matches — try a nearby role:
+            </div>
+            {nearbyRoles.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {nearbyRoles.map((nr) => (
+                  <button
+                    key={nr}
+                    type="button"
+                    onClick={() => void updateProfile({ targetRole: nr })}
+                    className="px-3 py-1 rounded-full bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 text-xs font-bold transition-colors"
+                  >
+                    Switch to {nr}
+                  </button>
+                ))}
               </div>
+            )}
+          </div>
+        )}
+
+        {jobsLoading ? (
+          <div className="grid md:grid-cols-2 gap-3">
+            {[1, 2, 3, 4].map((n) => (
+              <div key={n} className="h-28 rounded-xl bg-slate-100 animate-pulse" />
             ))}
           </div>
-        </div>
-      )}
+        ) : liveJobs.length === 0 ? (
+          <p className="text-xs text-slate-500 py-4">
+            No matching openings found for {activeRole} right now. Try switching to one of the nearby roles above or clearing filters.
+          </p>
+        ) : (
+          <div className="grid md:grid-cols-2 gap-3">
+            {liveJobs
+              .filter((j) => !selectedCompanyFilter || j.company === selectedCompanyFilter)
+              .map((job) => {
+                const postedLabel = job.postedAt
+                  ? (() => {
+                      const days = Math.max(
+                        0,
+                        Math.floor((Date.now() - Date.parse(job.postedAt)) / (24 * 60 * 60 * 1000))
+                      );
+                      return Number.isFinite(days)
+                        ? days === 0
+                          ? 'Today'
+                          : days === 1
+                          ? '1d ago'
+                          : `${days}d ago`
+                        : 'Recent';
+                    })()
+                  : 'Recent';
+
+                return (
+                  <div key={job.id} className="border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-3">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-blue-600">{job.company}</span>
+                        {job.relevanceBadge && (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
+                            {job.relevanceBadge} ({job.relevanceScore}%)
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-sm font-extrabold text-slate-900">{job.title}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {job.location} • {job.source} • Posted {postedLabel}
+                      </div>
+                      {(job.whyMatches || job.matchReason) && (
+                        <div className="text-[11px] text-slate-600 bg-slate-50 rounded-lg px-2.5 py-1.5">
+                          Why it matches: {job.whyMatches || job.matchReason}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={preparingJobId === job.id}
+                        onMouseEnter={() => router.prefetch(`/apply/prepare/${encodeURIComponent(job.id)}`)}
+                        onFocus={() => router.prefetch(`/apply/prepare/${encodeURIComponent(job.id)}`)}
+                        onClick={() => {
+                          if (busyJobRef.current.has(`prep:${job.id}`)) return;
+                          busyJobRef.current.add(`prep:${job.id}`);
+                          setPreparingJobId(job.id);
+                          void prepareAndOpenJob({
+                            job,
+                            router,
+                            autonomyMode: rules.autonomyMode,
+                            status: 'Awaiting Approval',
+                            onError: (msg) => setNotice(msg),
+                          });
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold"
+                      >
+                        {preparingJobId === job.id ? 'Opening...' : 'Prepare'}
+                      </button>
+                      {job.applyUrl && /^https?:\/\//i.test(job.applyUrl) && (
+                        <a
+                          href={job.applyUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={async () => {
+                            if (busyJobRef.current.has(`apply:${job.id}`)) return;
+                            busyJobRef.current.add(`apply:${job.id}`);
+                            try {
+                              await fetch('/api/applications', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                  action: 'prepare',
+                                  jobId: job.id,
+                                  company: job.company,
+                                  jobTitle: job.title,
+                                  applyUrl: job.applyUrl,
+                                  source: job.source || 'Apply for Jobs',
+                                  idempotencyKey: `apply:${job.id}`,
+                                  status: 'Prepared',
+                                  autonomyMode: rules.autonomyMode,
+                                  notes: job.whyMatches || job.matchReason || 'Opened official apply URL',
+                                }),
+                              });
+                              await load();
+                            } catch {
+                              // non-blocking
+                            } finally {
+                              setTimeout(() => busyJobRef.current.delete(`apply:${job.id}`), 1500);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                        >
+                          Apply Now <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+        )}
+      </div>
+
+      {/* Agent & Application Audit Trail Timeline */}
+      <AuditTrailCard
+        refreshToken={auditRefreshToken}
+        onViewApplication={(appId) => {
+          const match = applications.find((a) => a.id === appId);
+          if (match) {
+            setSelectedApp(match);
+            setApprovedCheckbox(false);
+          }
+        }}
+      />
 
       {/* Approval Modal */}
       {selectedApp && (

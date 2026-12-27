@@ -7,7 +7,12 @@ import { useProgressStore } from '@/store/useProgressStore';
 import { ttsEngine } from '@/lib/speech/text-to-speech';
 import { sttEngine } from '@/lib/speech/speech-to-text';
 import { GDParticipant, GDTurn } from '@/types';
-import { decideNextGDTurn } from '@/lib/gd/stateMachine';
+import {
+  decideNextGDTurn,
+  computeThinkingDelayMs,
+  canStartBotTurn,
+  type FloorState,
+} from '@/lib/gd/stateMachine';
 import {
   Mic,
   MicOff,
@@ -52,12 +57,26 @@ export default function GroupDiscussionRoomPage() {
   const chatBottomRef = useRef<HTMLDivElement>(null);
   const botAbortRef = useRef<AbortController | null>(null);
   const botTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const humanWindowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [typingSpeaker, setTypingSpeaker] = useState<string | null>(null);
+  const [humanWindowSec, setHumanWindowSec] = useState<number>(0);
+  const [floor, setFloor] = useState<FloorState>({
+    holder: 'none',
+    status: 'idle',
+    floor_started_at: Date.now(),
+    human_deadline: null,
+    bot_chain_count: 0,
+    pending_turn_id: null,
+  });
 
   const cancelPendingBotTurn = useCallback(() => {
     if (botTimerRef.current) {
       clearTimeout(botTimerRef.current);
       botTimerRef.current = null;
+    }
+    if (humanWindowTimerRef.current) {
+      clearTimeout(humanWindowTimerRef.current);
+      humanWindowTimerRef.current = null;
     }
     if (botAbortRef.current) {
       botAbortRef.current.abort();
@@ -65,6 +84,12 @@ export default function GroupDiscussionRoomPage() {
     }
     setTypingSpeaker(null);
     setIsProcessing(false);
+    setFloor((prev) => ({
+      ...prev,
+      holder: 'none',
+      status: 'idle',
+      pending_turn_id: null,
+    }));
   }, []);
 
   useEffect(() => {
@@ -123,18 +148,53 @@ export default function GroupDiscussionRoomPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId]);
 
-  // ─── Automatic Turn Manager (Bot Initiation, Bot-to-Bot, & 25s Human Nudge) ──
+  // ─── Single Floor Controller (waits for TTS end, 4-10s thinking delay, & human windows) ──
   useEffect(() => {
-    if (turns.length === 0 || participants.length === 0 || isListening || handRaised) return;
+    if (turns.length === 0 || participants.length === 0) return;
+
+    // Never schedule or run a bot while TTS audio is playing or human is actively typing/recording
+    const isHumanActive = Boolean(isListening || handRaised || typedContribution.trim().length > 0);
+    if (activeSpeaker !== null || isHumanActive) {
+      if (isHumanActive && floor.pending_turn_id) {
+        cancelPendingBotTurn();
+      }
+      return;
+    }
+
+    const lastTurn = turns[turns.length - 1];
+    const nextBotChain = lastTurn?.speakerRole === 'bot' ? 1 : 0;
+    const currentFloor: FloorState = {
+      ...floor,
+      holder: 'none',
+      status: 'idle',
+      bot_chain_count: nextBotChain,
+    };
 
     const decision = decideNextGDTurn(turns, participants);
 
-    if (!decision.shouldWaitForHuman && decision.speaker && decision.speaker.role === 'bot') {
-      const nextBotName = decision.speaker.name;
-      botTimerRef.current = setTimeout(async () => {
+    // If waiting for human (30s after moderator invited human, or 12s after bot message)
+    if (decision.shouldWaitForHuman) {
+      const waitMs = decision.humanWindowMs || 12_000;
+      const deadline = Date.now() + waitMs;
+      setFloor((prev) => ({
+        ...prev,
+        holder: 'human',
+        status: 'listening',
+        human_deadline: deadline,
+      }));
+      setHumanWindowSec(Math.ceil(waitMs / 1000));
+
+      const countdownInterval = setInterval(() => {
+        const rem = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+        setHumanWindowSec(rem);
+      }, 1000);
+
+      humanWindowTimerRef.current = setTimeout(async () => {
+        clearInterval(countdownInterval);
+        setHumanWindowSec(0);
+        const turnId = `gd-turn-${turns.length}-${Date.now()}`;
         const ctrl = new AbortController();
         botAbortRef.current = ctrl;
-        setTypingSpeaker(nextBotName);
         setIsProcessing(true);
         try {
           const res = await fetch('/api/gd/turn', {
@@ -143,6 +203,72 @@ export default function GroupDiscussionRoomPage() {
             signal: ctrl.signal,
             body: JSON.stringify({
               sessionId,
+              turnId,
+              topic,
+              humanWindowExpired: true,
+              recentTurns: turns.map((t) => ({
+                speakerName: t.speakerName,
+                speakerRole: t.speakerRole,
+                content: t.content,
+                turnIndex: t.turnIndex,
+              })),
+              participants,
+            }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data.nextTurn) {
+              setTurns((prev) =>
+                prev.some((p) => p.id === data.nextTurn.id || p.turnIndex === data.nextTurn.turnIndex)
+                  ? prev
+                  : [...prev, data.nextTurn]
+              );
+              speakUtterance(data.nextTurn.content, data.nextTurn.speakerName);
+            }
+          }
+        } catch {
+          // ignore abort
+        } finally {
+          setIsProcessing(false);
+        }
+      }, waitMs);
+
+      return () => {
+        clearInterval(countdownInterval);
+        if (humanWindowTimerRef.current) clearTimeout(humanWindowTimerRef.current);
+      };
+    }
+
+    if (
+      decision.speaker &&
+      decision.speaker.role === 'bot' &&
+      canStartBotTurn({
+        floor: currentFloor,
+        isTtsSpeaking: activeSpeaker !== null,
+        isHumanActive,
+        lastSpeakerName: lastTurn?.speakerName,
+        candidateBotName: decision.speaker.name,
+      })
+    ) {
+      const nextBotName = decision.speaker.name;
+      const pendingId = `gd-turn-${turns.length}-${Date.now()}`;
+      const delayMs = computeThinkingDelayMs(lastTurn?.content || '');
+
+      setFloor((prev) => ({ ...prev, pending_turn_id: pendingId, holder: 'bot', status: 'speaking' }));
+      setTypingSpeaker(nextBotName);
+      setIsProcessing(true);
+
+      botTimerRef.current = setTimeout(async () => {
+        const ctrl = new AbortController();
+        botAbortRef.current = ctrl;
+        try {
+          const res = await fetch('/api/gd/turn', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: ctrl.signal,
+            body: JSON.stringify({
+              sessionId,
+              turnId: pendingId,
               topic,
               recentTurns: turns.map((t) => ({
                 speakerName: t.speakerName,
@@ -170,56 +296,16 @@ export default function GroupDiscussionRoomPage() {
         } finally {
           setTypingSpeaker(null);
           setIsProcessing(false);
+          setFloor((prev) => ({ ...prev, holder: 'none', status: 'idle', pending_turn_id: null }));
         }
-      }, 1500);
+      }, delayMs);
 
       return () => {
         if (botTimerRef.current) clearTimeout(botTimerRef.current);
       };
     }
-
-    // 25s human silence nudge
-    const nudgeTimer = setTimeout(async () => {
-      if (isListening || handRaised) return;
-      const ctrl = new AbortController();
-      botAbortRef.current = ctrl;
-      try {
-        const res = await fetch('/api/gd/turn', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: ctrl.signal,
-          body: JSON.stringify({
-            sessionId,
-            topic,
-            silentSeconds: 25,
-            recentTurns: turns.map((t) => ({
-              speakerName: t.speakerName,
-              speakerRole: t.speakerRole,
-              content: t.content,
-              turnIndex: t.turnIndex,
-            })),
-            participants,
-          }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.nextTurn) {
-            setTurns((prev) =>
-              prev.some((p) => p.id === data.nextTurn.id || p.turnIndex === data.nextTurn.turnIndex)
-                ? prev
-                : [...prev, data.nextTurn]
-            );
-            speakUtterance(data.nextTurn.content, data.nextTurn.speakerName);
-          }
-        }
-      } catch {
-        // ignore abort
-      }
-    }, 25000);
-
-    return () => clearTimeout(nudgeTimer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [turns, participants, isListening, handRaised]);
+  }, [turns, participants, activeSpeaker, isListening, handRaised, typedContribution]);
 
   // ─── STT Speech Toggle with Interruption Handling ──────────────────────────
   const toggleMic = () => {
@@ -616,9 +702,17 @@ export default function GroupDiscussionRoomPage() {
             </div>
 
             <div className="flex justify-between items-center text-[11px] text-slate-500">
-              <span className="flex items-center gap-1.5">
+              <span className="flex items-center gap-2">
                 <Shield className="h-3 w-3 text-slate-400" />
-                Speaking interrupts bots automatically • Turn timer: {turnSeconds}s
+                <span>Speaking interrupts bots automatically • Turn timer: {turnSeconds}s</span>
+                {humanWindowSec > 0 && (
+                  <span
+                    data-testid="human-turn-countdown"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-semibold"
+                  >
+                    Your turn · {humanWindowSec}s
+                  </span>
+                )}
               </span>
               <span>Press Enter or click Contribute</span>
             </div>

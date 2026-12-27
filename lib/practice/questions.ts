@@ -1,11 +1,13 @@
 // CareerPilot Practice Hub — Question Database
 // All questions are original, curated educational content
 import { webProblems, backendProblems, cnProblems, systemDesignProblems } from './more-questions.ts';
-import { generatedProblems } from './generated-questions.ts';
 import { PRACTICE_QUESTIONS } from './practiceBank.ts';
+import { oopSystemDesignQuestions } from './oopSystemDesignBank.ts';
+import { curatedSystemsAndWebQuestions } from './curatedSystemsAndWebBank.ts';
+import { curatedDsaQuestions, curatedAptitudeQuestions } from './curatedDsaAndAptitudeBank.ts';
 
 export type Difficulty = 'Easy' | 'Medium' | 'Hard';
-export type QuestionType = 'sql' | 'coding' | 'conceptual' | 'aptitude' | 'hr' | 'mcq';
+export type QuestionType = 'sql' | 'coding' | 'conceptual' | 'aptitude' | 'hr' | 'mcq' | 'design' | 'short';
 export type QuestionStatus = 'unsolved' | 'attempted' | 'solved' | 'mastered';
 
 export type FrequencyLevel = 'very-high' | 'high' | 'medium' | 'low';
@@ -60,6 +62,28 @@ export interface Question {
   points: number;
   options?: { label: string; text: string }[];
   correctAnswer?: string;
+  approach?: string;
+  sampleAnswer?: string;
+  keyPoints?: string[];
+  followUps?: string[];
+  codeSamples?: {
+    java?: string;
+    python?: string;
+    cpp?: string;
+  };
+  resources?: {
+    id?: string;
+    title: string;
+    url: string;
+    type: string;
+    isFree?: boolean;
+  }[];
+  isActive?: boolean;
+  reviewed?: boolean;
+  verifiedBySolver?: boolean;
+  aiGenerated?: boolean;
+  steps?: string;
+  shortcutTip?: string;
 }
 
 // ─────────────────────────────────────────────────────
@@ -1435,62 +1459,6 @@ KEY POINTS:
     roleRelevance: ['Backend Developer', 'Software Engineer', 'DevOps Engineer', 'Cloud Engineer'],
     points: 120,
   },
-  {
-    id: 'oop-001',
-    number: 1,
-    title: 'SOLID Principles Explained',
-    slug: 'solid-principles',
-    type: 'conceptual',
-    category: 'oop',
-    topic: 'OOP & Design',
-    subtopic: 'SOLID',
-    difficulty: 'Medium',
-    description: `Explain the **5 SOLID principles** of object-oriented design.\n\nFor each principle:\n- State the principle\n- Explain what it means\n- Give a real code example of violation and fix`,
-    examples: [],
-    hints: [
-      { level: 1, text: 'S=Single Responsibility, O=Open/Closed, L=Liskov Substitution, I=Interface Segregation, D=Dependency Inversion.' },
-      { level: 2, text: 'SRP: One class, one reason to change. OCP: Open for extension, closed for modification.' },
-      { level: 3, text: 'LSP: Subclasses should be substitutable for base classes. ISP: Don\'t force clients to implement interfaces they don\'t use.' },
-      { level: 4, text: 'DIP: Depend on abstractions, not concretions. High-level modules shouldn\'t depend on low-level ones.' },
-    ],
-    solution: `S — Single Responsibility Principle (SRP)
-"A class should have only one reason to change."
-VIOLATION: UserService that handles auth + DB + email
-FIX: Split into AuthService, UserRepository, EmailService
-
-O — Open/Closed Principle (OCP)
-"Open for extension, closed for modification."
-VIOLATION: if/else chains for new shapes in AreaCalculator
-FIX: Shape interface with area() method; each shape implements it
-
-L — Liskov Substitution Principle (LSP)
-"Subtypes must be substitutable for base types."
-VIOLATION: Square extends Rectangle but breaks setWidth/setHeight
-FIX: Don't inherit from Rectangle; use a common Shape interface
-
-I — Interface Segregation Principle (ISP)
-"Clients shouldn't implement interfaces they don't use."
-VIOLATION: Animal interface with fly() — penguins can't fly
-FIX: Separate Flyable, Swimmable, Walkable interfaces
-
-D — Dependency Inversion Principle (DIP)
-"Depend on abstractions, not concretions."
-VIOLATION: OrderService directly uses MySQLDatabase class
-FIX: OrderService depends on DatabaseInterface; inject implementation
-
-SOLID leads to:
-- Easier testing (inject mocks)
-- Easier changes (modify one class without breaking others)
-- Better code reuse`,
-    explanation: 'SOLID principles guide you to write maintainable, extensible, testable code. They\'re foundational for clean architecture and design patterns.',
-    testCases: [],
-    companies: ['Amazon', 'Microsoft', 'Google', 'Flipkart', 'Razorpay', 'PhonePe'],
-    frequencyLevel: 'very-high',
-    frequencyNote: 'SOLID is asked in virtually every senior-level and mid-level technical interview.',
-    tags: ['SOLID', 'OOP', 'Design', 'Must Know', 'Architecture'],
-    roleRelevance: ['Backend Developer', 'Software Engineer', 'Full Stack Developer', 'SDE'],
-    points: 150,
-  },
 ];
 
 // ─────────────────────────────────────────────────────
@@ -1649,15 +1617,24 @@ export const allQuestions: Question[] = [
   ...practiceBankQuestions,
   ...sqlProblems,
   ...dsaProblems,
+  ...curatedDsaQuestions,
   ...conceptualQuestions,
+  ...oopSystemDesignQuestions,
+  ...curatedSystemsAndWebQuestions,
   ...aptitudeQuestions,
+  ...curatedAptitudeQuestions,
   ...hrQuestions,
   ...webProblems,
   ...backendProblems,
   ...cnProblems,
   ...systemDesignProblems,
-  ...generatedProblems,
-];
+].map((q) => ({
+  ...q,
+  companies: ['Commonly asked topic'],
+  isActive: q.isActive ?? true,
+  reviewed: q.reviewed ?? true,
+  verifiedBySolver: q.verifiedBySolver ?? true,
+}));
 
 export function getQuestionsByCategory(category: string): Question[] {
   return allQuestions.filter(q => q.category === category);
@@ -1694,10 +1671,10 @@ export function getHighFrequencyQuestions(): Question[] {
 }
 
 export const CATEGORY_META = {
-  dbms: { label: 'DBMS & SQL', color: 'indigo', totalQuestions: sqlProblems.length },
-  dsa: { label: 'DSA', color: 'violet', totalQuestions: dsaProblems.length },
-  java: { label: 'Java & Programming', color: 'orange', totalQuestions: conceptualQuestions.filter(q => q.category === 'java').length },
-  oop: { label: 'OOP & System Design', color: 'fuchsia', totalQuestions: conceptualQuestions.filter(q => q.category === 'oop').length },
+  dbms: { label: 'DBMS & SQL', color: 'indigo', totalQuestions: allQuestions.filter(q => q.category === 'dbms').length },
+  dsa: { label: 'Data Structures & Algorithms', color: 'violet', totalQuestions: allQuestions.filter(q => q.category === 'dsa').length },
+  java: { label: 'Java & Programming', color: 'orange', totalQuestions: allQuestions.filter(q => q.category === 'java').length },
+  oop: { label: 'OOP & System Design', color: 'fuchsia', totalQuestions: allQuestions.filter(q => q.category === 'oop').length },
   os: { label: 'Operating Systems', color: 'sky', totalQuestions: conceptualQuestions.filter(q => q.category === 'os').length },
   cn: { label: 'Computer Networks', color: 'cyan', totalQuestions: conceptualQuestions.filter(q => q.category === 'cn').length },
   aptitude: { label: 'Aptitude', color: 'amber', totalQuestions: aptitudeQuestions.length },

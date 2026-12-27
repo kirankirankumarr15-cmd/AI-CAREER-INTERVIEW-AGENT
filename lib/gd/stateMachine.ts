@@ -18,7 +18,21 @@ export type GDTurnIntent =
   | 'SUPPORT_BOT'
   | 'ANSWER_MODERATOR'
   | 'MODERATOR_NUDGE_HUMAN'
+  | 'MODERATOR_TIMEOUT_RESUME'
   | 'CLOSING';
+
+export interface FloorState {
+  holder: 'moderator' | 'bot' | 'human' | 'none';
+  status: 'speaking' | 'listening' | 'idle';
+  floor_started_at: number;
+  human_deadline: number | null;
+  bot_chain_count: number;
+  pending_turn_id: string | null;
+}
+
+export const HUMAN_INVITED_WINDOW_MS = 30_000;
+export const POST_BOT_HUMAN_WINDOW_MS = 12_000;
+export const MAX_HUMAN_ACTIVITY_EXTEND_MS = 90_000;
 
 export const GD_PERSONALITIES = [
   'Supportive participant',
@@ -47,6 +61,31 @@ export const PREDEFINED_BOTS: Array<{
   { name: 'Karan', personality: 'Questioning participant', perspective: 'Questioning and curious; probes edge cases', voice: 'en-GB-RyanNeural' },
   { name: 'Meera', personality: 'Neutral participant', perspective: 'Balanced and diplomatic; synthesizes viewpoints', voice: 'en-GB-SoniaNeural' },
 ];
+
+export function computeThinkingDelayMs(previousContent: string, rng: () => number = Math.random): number {
+  const words = (previousContent || '').trim().split(/\s+/).filter(Boolean).length;
+  // 4-7 s for short messages, 7-10 s for longer messages
+  if (words <= 30) {
+    return 4000 + Math.round(rng() * 3000);
+  }
+  return 7000 + Math.round(rng() * 3000);
+}
+
+export function canStartBotTurn(params: {
+  floor: FloorState;
+  isTtsSpeaking: boolean;
+  isHumanActive: boolean;
+  lastSpeakerName?: string;
+  candidateBotName: string;
+}): boolean {
+  const { floor, isTtsSpeaking, isHumanActive, lastSpeakerName, candidateBotName } = params;
+  if (isTtsSpeaking) return false;
+  if (isHumanActive) return false;
+  if (floor.holder !== 'none' || floor.status !== 'idle') return false;
+  if (floor.bot_chain_count >= 1) return false;
+  if (lastSpeakerName && lastSpeakerName.toLowerCase() === candidateBotName.toLowerCase()) return false;
+  return true;
+}
 
 export function selectNextSpeaker(
   turns: GDTurn[],
@@ -79,35 +118,85 @@ export function countConsecutiveBotTurns(turns: GDTurn[]): number {
   return count;
 }
 
+export function didModeratorAddressHuman(lastTurn: GDTurn | undefined, humanName: string): boolean {
+  if (!lastTurn || lastTurn.speakerRole !== 'moderator') return false;
+  const lower = lastTurn.content.toLowerCase();
+  const cleanHuman = humanName.trim().toLowerCase();
+  if (!cleanHuman) return false;
+  return lower.includes(cleanHuman) || lower.includes('you have the floor');
+}
+
 export function decideNextGDTurn(
   turns: GDTurn[],
   participants: GDParticipant[],
-  opts?: { raisedHand?: boolean; silentSeconds?: number }
-): { speaker: GDParticipant | null; intent: GDTurnIntent; shouldWaitForHuman: boolean } {
+  opts?: {
+    raisedHand?: boolean;
+    silentSeconds?: number;
+    humanWindowExpired?: boolean;
+  }
+): {
+  speaker: GDParticipant | null;
+  intent: GDTurnIntent;
+  shouldWaitForHuman: boolean;
+  humanWindowMs: number;
+} {
   const moderator = participants.find((p) => p.role === 'moderator') || null;
   const human = participants.find((p) => p.role === 'human') || null;
   const bots = participants.filter((p) => p.role === 'bot');
   const lastTurn = turns[turns.length - 1];
 
   if (opts?.raisedHand) {
-    return { speaker: human, intent: 'RESPOND_TO_HUMAN', shouldWaitForHuman: true };
+    return {
+      speaker: human,
+      intent: 'RESPOND_TO_HUMAN',
+      shouldWaitForHuman: true,
+      humanWindowMs: HUMAN_INVITED_WINDOW_MS,
+    };
+  }
+
+  // If moderator explicitly invited the human by name, hold all bots until human posts or window expires
+  if (human && didModeratorAddressHuman(lastTurn, human.name)) {
+    if (!opts?.humanWindowExpired) {
+      return {
+        speaker: human,
+        intent: 'RESPOND_TO_HUMAN',
+        shouldWaitForHuman: true,
+        humanWindowMs: HUMAN_INVITED_WINDOW_MS,
+      };
+    }
+    return {
+      speaker: selectNextSpeaker(turns, participants),
+      intent: 'MODERATOR_TIMEOUT_RESUME',
+      shouldWaitForHuman: false,
+      humanWindowMs: 0,
+    };
   }
 
   const consecutiveBots = countConsecutiveBotTurns(turns);
 
-  // If human has been silent for >= 25s while waiting, moderator nudges them by name
-  if (opts?.silentSeconds && opts.silentSeconds >= 25 && lastTurn?.speakerRole !== 'moderator') {
-    return { speaker: moderator, intent: 'MODERATOR_NUDGE_HUMAN', shouldWaitForHuman: false };
+  // Rule: at most 1 bot message in a row before giving human a 12s listening window
+  if (consecutiveBots >= 1 && !opts?.humanWindowExpired && !opts?.silentSeconds) {
+    return {
+      speaker: null,
+      intent: 'RESPOND_TO_HUMAN',
+      shouldWaitForHuman: true,
+      humanWindowMs: POST_BOT_HUMAN_WINDOW_MS,
+    };
   }
 
-  // Never exceed 2 consecutive bot turns; pause for human after 2 bot turns
-  if (consecutiveBots >= 2) {
-    return { speaker: null, intent: 'RESPOND_TO_HUMAN', shouldWaitForHuman: true };
+  // 25-30s silence -> moderator invites human once (unless moderator just spoke)
+  if (opts?.silentSeconds && opts.silentSeconds >= 25 && lastTurn?.speakerRole !== 'moderator') {
+    return {
+      speaker: moderator,
+      intent: 'MODERATOR_NUDGE_HUMAN',
+      shouldWaitForHuman: false,
+      humanWindowMs: HUMAN_INVITED_WINDOW_MS,
+    };
   }
 
   const nextBot = selectNextSpeaker(turns, participants);
   if (!nextBot) {
-    return { speaker: null, intent: 'RESPOND_TO_HUMAN', shouldWaitForHuman: true };
+    return { speaker: null, intent: 'RESPOND_TO_HUMAN', shouldWaitForHuman: true, humanWindowMs: 0 };
   }
 
   if (!lastTurn || lastTurn.speakerRole === 'moderator') {
@@ -116,19 +205,25 @@ export function decideNextGDTurn(
       speaker: nextBot,
       intent: isInitial ? 'INITIATE' : 'ANSWER_MODERATOR',
       shouldWaitForHuman: false,
+      humanWindowMs: 0,
     };
   }
 
   if (lastTurn.speakerRole === 'human') {
-    return { speaker: nextBot, intent: 'RESPOND_TO_HUMAN', shouldWaitForHuman: false };
+    return {
+      speaker: nextBot,
+      intent: 'RESPOND_TO_HUMAN',
+      shouldWaitForHuman: false,
+      humanWindowMs: 0,
+    };
   }
 
-  // Last speaker was a bot, and we have < 2 consecutive bots -> other bot rebuts/supports
   const altBot = bots.find((b) => b.name !== lastTurn.speakerName) || nextBot;
   return {
     speaker: altBot,
-    intent: Math.random() > 0.4 ? 'REBUT_BOT' : 'SUPPORT_BOT',
+    intent: 'REBUT_BOT',
     shouldWaitForHuman: false,
+    humanWindowMs: 0,
   };
 }
 
@@ -159,10 +254,12 @@ function getFiveWordNgrams(text: string): Set<string> {
 export function validateGDReply(
   reply: string,
   humanLastText: string,
-  earlierMessages: string[]
+  earlierMessages: string[],
+  opts?: { stanceLabels?: string[]; topicTitle?: string }
 ): { valid: boolean; reasons: string[] } {
   const reasons: string[] = [];
   const words = reply.trim().split(/\s+/).filter(Boolean);
+  const lower = reply.toLowerCase();
 
   if (words.length < 15) {
     reasons.push(`Reply too short (${words.length} words < 15)`);
@@ -172,6 +269,20 @@ export function validateGDReply(
     if (computeSimilarity(reply, prev) > 0.85) {
       reasons.push('Reply repeats an earlier message (>0.85 similarity)');
       break;
+    }
+  }
+
+  if (opts?.topicTitle && opts.topicTitle.trim().length > 10) {
+    if (lower.includes(opts.topicTitle.trim().toLowerCase())) {
+      reasons.push('Reply contains verbatim topic title');
+    }
+  }
+
+  if (opts?.stanceLabels) {
+    for (const label of opts.stanceLabels) {
+      if (label.trim().length > 4 && lower.includes(label.trim().toLowerCase())) {
+        reasons.push(`Reply contains raw stance label: "${label}"`);
+      }
     }
   }
 
@@ -189,28 +300,44 @@ export function validateGDReply(
   return { valid: reasons.length === 0, reasons };
 }
 
+export function buildStanceSentence(stanceLabel?: string): string {
+  const raw = (stanceLabel || '').trim();
+  if (!raw) return 'balancing speed, mentorship, and measurable quality works best';
+  const cleaned = raw
+    .replace(/^(favors|supports|pro-|cautionary:|defends)\s*/i, '')
+    .trim();
+  return `a focus on ${cleaned.charAt(0).toLowerCase()}${cleaned.slice(1)} drives stronger long-term outcomes`;
+}
+
 export function buildPersonaFallback(params: {
   bot: GDParticipant;
   topic: string;
   intent: GDTurnIntent;
   referenceName?: string;
+  nextInviteName?: string;
+  earlierMessages?: string[];
 }): string {
-  const { bot, topic, intent, referenceName } = params;
-  const stanceHint = bot.stance || 'taking a balanced engineering approach';
-  const refPrefix = referenceName
-    ? `Building on ${referenceName}'s point, `
-    : 'Looking at the core trade-offs here, ';
+  const { bot, intent, referenceName, nextInviteName, earlierMessages = [] } = params;
+  const stanceSentence = buildStanceSentence(bot.stance);
+  const invitee = nextInviteName || 'the team';
+  const ref = referenceName || 'the previous point';
 
-  if (intent === 'INITIATE') {
-    return `To initiate our discussion on ${topic}, I strongly lean toward ${stanceHint}. In recent engineering teams, structured workflows paired with clear ownership have improved delivery velocity by nearly 25%. How do others here weigh short-term onboarding speed against long-term scalability?`;
+  const bank: string[] = [
+    intent === 'INITIATE'
+      ? `I think ${stanceSentence}. In onboarding cohorts where teams set clear documentation and weekly pairing goals, ramp-up time dropped by nearly 25%. ${invitee}, how do you see that playing out for fresh graduates?`
+      : `That raises an important operational nuance, ${ref}. From my perspective, ${stanceSentence}, especially when debugging blockers need quick resolution within sprint deadlines. What metrics would you use to evaluate success over the first six months?`,
+    `Respectfully, there is another trade-off worth examining after ${ref}'s observation. While short-term velocity looks appealing, ${stanceSentence} prevents silent attrition and helps junior engineers build confidence faster. ${invitee}, would you keep strict guardrails on that?`,
+    `Looking at practical campus hiring outcomes, ${stanceSentence}. For instance, structured code reviews paired with real-time architecture walkthroughs consistently lift first-quarter code quality by around 20%. How should entry-level teams balance flexibility with mentorship?`,
+    `I partially agree with ${ref}, though implementation depends heavily on team maturity. Because ${stanceSentence}, piloting a clear cadence first lets engineering managers spot bottlenecks early without hurting morale. ${invitee}, what edge case worries you most?`,
+    `To extend the point from ${ref} with a concrete scenario, consider an engineer debugging a production outage in month two. In that situation, ${stanceSentence} keeps incident recovery predictable and measurable. Where would you draw the line for small teams?`,
+  ];
+
+  // Pick the first candidate not similar (>0.75) to any earlier message so bots never repeat
+  for (const cand of bank) {
+    const tooSimilar = earlierMessages.some((prev) => computeSimilarity(cand, prev) > 0.75);
+    if (!tooSimilar) return cand;
   }
-  if (intent === 'REBUT_BOT') {
-    return `${refPrefix}we should carefully test that assumption in real fresher cohorts. From ${stanceHint}, relying on one rigid model overlooks measurable productivity drops during complex debugging sprints. Shouldn't teams tailor this based on milestone complexity?`;
-  }
-  if (intent === 'RESPOND_TO_HUMAN') {
-    return `${refPrefix}that adds an important practical angle to our discussion. From ${stanceHint}, combining clear mentorship metrics with iterative feedback loops helps entry-level engineers ramp up almost 30% faster. What metric would you prioritize first to track that progress?`;
-  }
-  return `${refPrefix}integrating evidence-based checkpoints into ${topic} ensures fair and scalable outcomes. If we look at ${stanceHint}, having measurable KPIs keeps the team aligned without sacrificing speed. Would everyone agree that piloting this with clear guardrails makes the most sense?`;
+  return `${bank[0]} (${Date.now().toString().slice(-3)})`;
 }
 
 export interface InstantGDEvaluation {

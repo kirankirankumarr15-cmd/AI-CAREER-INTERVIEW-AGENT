@@ -86,9 +86,14 @@ export async function runAutonomousPlacementAgent(params: {
     const parsed = parseInstructionDeterministically(params.instruction);
     placementStore.logAudit({
       userId: params.userId,
+      eventType: 'AGENT_JOB_SEARCH',
+      entityType: 'agent',
+      entityId: taskId,
       taskId,
-      action: 'AGENT_INSTRUCTION_PARSED',
-      details: parsed,
+      jobTitle: parsed.roles[0] || parsed.query || 'Target roles',
+      metadata: {
+        result: `Started autonomous job search for "${parsed.query || 'matching roles'}"`,
+      },
     });
 
     const discovery = await discoverRealJobs({
@@ -100,6 +105,17 @@ export async function runAutonomousPlacementAgent(params: {
     if (discovery.jobs.length > 0) {
       placementStore.upsertJobListings(discovery.jobs);
     }
+    placementStore.logAudit({
+      userId: params.userId,
+      eventType: 'AGENT_JOB_SEARCH',
+      entityType: 'agent',
+      entityId: taskId,
+      taskId,
+      jobTitle: parsed.roles[0] || parsed.query || 'Target roles',
+      metadata: {
+        result: `Scanned job feeds and found ${discovery.jobs.length} active openings`,
+      },
+    });
 
     const matches: Array<{ job: DiscoveredJob; match: JobMatchResult }> = [];
     for (const job of discovery.jobs) {
@@ -170,12 +186,56 @@ export async function runAutonomousPlacementAgent(params: {
         notes: `Match ${item.match.relevanceScore}% (${item.match.matchCategory}) — ${item.match.explanation}`,
       });
 
+      if (saved.created) {
+        placementStore.logAudit({
+          userId: params.userId,
+          eventType: 'APPLICATION_CREATED',
+          entityType: 'application',
+          entityId: saved.record?.id,
+          applicationId: saved.record?.id,
+          jobId: item.job.id,
+          taskId,
+          company: item.job.company,
+          jobTitle: item.job.title,
+          toStatus: status,
+          metadata: {
+            source: item.job.source,
+            match_score: item.match.relevanceScore,
+          },
+        });
+      } else if (saved.statusChanged) {
+        placementStore.logAudit({
+          userId: params.userId,
+          eventType: 'APPLICATION_UPDATED',
+          entityType: 'application',
+          entityId: saved.record?.id,
+          applicationId: saved.record?.id,
+          jobId: item.job.id,
+          taskId,
+          company: item.job.company,
+          jobTitle: item.job.title,
+          fromStatus: saved.previousStatus,
+          toStatus: status,
+          metadata: { source: item.job.source },
+        });
+      }
+
       placementStore.logAudit({
         userId: params.userId,
+        eventType: 'AGENT_APPLICATION_PREPARED',
+        entityType: 'agent',
+        entityId: saved.record?.id || item.job.id,
         applicationId: saved.record?.id,
+        jobId: item.job.id,
         taskId,
-        action: saved.duplicate ? 'APPLICATION_DUPLICATE_SKIPPED' : 'APPLICATION_PREPARED',
-        details: { company: item.job.company, role: item.job.title, status, applyUrl: item.job.applyUrl },
+        company: item.job.company,
+        jobTitle: item.job.title,
+        toStatus: status,
+        metadata: {
+          source: item.job.source,
+          match_score: item.match.relevanceScore,
+          result: `AI agent prepared cover letter & tailored match (${item.match.relevanceScore}%) for ${item.job.company}`,
+        },
       });
 
       preparedApps.push({

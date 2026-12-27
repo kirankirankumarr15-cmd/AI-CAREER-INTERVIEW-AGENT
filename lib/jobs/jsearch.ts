@@ -85,8 +85,11 @@ export async function fetchJSearchJobs(params: {
     headers['X-RapidAPI-Host'] = 'jsearch.p.rapidapi.com';
   }
 
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
   try {
-    const res = await fetch(url.toString(), { headers, cache: 'no-store' });
+    const res = await fetch(url.toString(), { headers, cache: 'no-store', signal: ctrl.signal });
+    clearTimeout(timer);
     if (!res.ok) {
       const msg =
         res.status === 401 || res.status === 403

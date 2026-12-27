@@ -3,6 +3,7 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import { createClient } from '@supabase/supabase-js';
 import { generateEmbeddingAction } from '@/app/actions/rag';
 import { retrieveKnowledge } from '@/lib/rag/knowledgeBase';
+import { buildLocalCareerMentorReply } from '@/lib/ai/localCareerMentor';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const supabaseAnonKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY)!;
@@ -43,7 +44,50 @@ export async function POST(req: NextRequest) {
     }
 
     if (!geminiApiKey) {
-      return NextResponse.json({ error: 'Gemini API key not configured' }, { status: 500 });
+      const localReply = buildLocalCareerMentorReply({
+        userId: userId || 'guest_user',
+        message: messageText,
+        profileState,
+      });
+
+      if (shouldStream) {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  type: 'meta',
+                  sessionId: sessionId || 'guest_session',
+                  grounding: localReply.grounding,
+                  retrievedCount: localReply.grounding.length,
+                })}\n\n`
+              )
+            );
+            controller.enqueue(
+              encoder.encode(`data: ${JSON.stringify({ type: 'token', text: localReply.text })}\n\n`)
+            );
+            controller.enqueue(
+              encoder.encode(`data: ${JSON.stringify({ type: 'done', text: localReply.text })}\n\n`)
+            );
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          headers: {
+            'Content-Type': 'text/event-stream',
+            'Cache-Control': 'no-cache, no-transform',
+            Connection: 'keep-alive',
+          },
+        });
+      }
+
+      return NextResponse.json({
+        text: localReply.text,
+        sessionId: sessionId || 'guest_session',
+        grounding: localReply.grounding,
+        retrievedCount: localReply.grounding.length,
+      });
     }
 
     const supabase = createClient(supabaseUrl, supabaseAnonKey);
@@ -249,7 +293,7 @@ ${conversationHistory ? `## RECENT SESSION CONVERSATION:\n${conversationHistory}
 
     // STEP 6: Call LLM (Fast flash-lite models first for sub-2s streaming)
     const genAI = new GoogleGenerativeAI(geminiApiKey);
-    const candidateModels = ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3.8-flash'];
+    const candidateModels = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-lite-latest'];
 
     // Handle Streaming Response if requested
     if (shouldStream) {
@@ -343,10 +387,12 @@ ${conversationHistory ? `## RECENT SESSION CONVERSATION:\n${conversationHistory}
     }
 
     if (!aiResponseText) {
-      return NextResponse.json(
-        { error: `AI generation failed across models. ${lastError}` },
-        { status: 500 }
-      );
+      const localReply = buildLocalCareerMentorReply({
+        userId: userId || 'guest_user',
+        message: messageText,
+        profileState,
+      });
+      aiResponseText = localReply.text;
     }
 
     // Persist messages to Supabase chat_messages

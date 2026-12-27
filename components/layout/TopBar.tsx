@@ -36,6 +36,7 @@ export function TopBar({ onMobileMenuToggle }: TopBarProps) {
   const notifRef = useRef<HTMLDivElement>(null);
 
   const roles = [
+    'Cybersecurity Analyst',
     'Full Stack Developer',
     'Software Developer',
     'Frontend Developer',

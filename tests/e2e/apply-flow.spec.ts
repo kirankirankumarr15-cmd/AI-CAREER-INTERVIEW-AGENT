@@ -22,7 +22,7 @@ test.describe('Apply for Jobs flow', () => {
     const prepareBtn = page.getByRole('button', { name: /^Prepare$/i }).first();
     if (await prepareBtn.isVisible()) {
       await prepareBtn.click();
-      await expect(page).toHaveURL(/\/applications\/prepare\//);
+      await expect(page).toHaveURL(/\/(apply|applications)\/prepare\//);
       await expect(page.locator('aside')).toBeVisible();
     }
   });

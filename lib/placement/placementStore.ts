@@ -128,6 +128,15 @@ function ensurePlacementTables() {
       task_id TEXT,
       action TEXT NOT NULL,
       details TEXT DEFAULT '{}',
+      event_type TEXT,
+      entity_type TEXT DEFAULT 'application',
+      entity_id TEXT,
+      job_id TEXT,
+      company TEXT,
+      job_title TEXT,
+      from_status TEXT,
+      to_status TEXT,
+      metadata TEXT DEFAULT '{}',
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -146,6 +155,91 @@ function ensurePlacementTables() {
       completed_at TEXT
     );
   `);
+
+  // Safely migrate existing SQLite application_audit_logs columns if created by earlier versions
+  const auditCols = new Set(
+    (db.prepare('PRAGMA table_info(application_audit_logs)').all() as Array<{ name: string }>).map((c) => c.name)
+  );
+  const addAuditCols: Array<[string, string]> = [
+    ['event_type', 'TEXT'],
+    ['entity_type', "TEXT DEFAULT 'application'"],
+    ['entity_id', 'TEXT'],
+    ['job_id', 'TEXT'],
+    ['company', 'TEXT'],
+    ['job_title', 'TEXT'],
+    ['from_status', 'TEXT'],
+    ['to_status', 'TEXT'],
+    ['metadata', "TEXT DEFAULT '{}'"],
+  ];
+  for (const [col, def] of addAuditCols) {
+    if (!auditCols.has(col)) {
+      db.exec(`ALTER TABLE application_audit_logs ADD COLUMN ${col} ${def};`);
+    }
+  }
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_user_created_v2
+      ON application_audit_logs (user_id, created_at DESC);
+  `);
+
+  try {
+    db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_application_records_user_job_unique
+        ON application_records (user_id, job_id)
+        WHERE job_id IS NOT NULL AND job_id != '';
+    `);
+  } catch {
+    // Legacy duplicate rows may exist; review via scripts/list-duplicate-applications.mjs
+  }
+}
+
+export type AuditEntityType = 'application' | 'job' | 'resume' | 'agent';
+
+export interface AuditEventRecord {
+  id: string;
+  user_id: string;
+  event_type: string;
+  entity_type: AuditEntityType;
+  entity_id: string | null;
+  job_id: string | null;
+  application_id: string | null;
+  task_id: string | null;
+  company: string | null;
+  job_title: string | null;
+  from_status: string | null;
+  to_status: string | null;
+  metadata: Record<string, any>;
+  created_at: string;
+}
+
+const FORBIDDEN_METADATA_KEYS = new Set([
+  'resumetext',
+  'text',
+  'token',
+  'password',
+  'secret',
+  'filecontent',
+  'buffer',
+  'coverletter',
+  'cover_letter',
+  'emailbody',
+]);
+
+function sanitizeAuditMetadata(input?: Record<string, any>): Record<string, any> {
+  if (!input || typeof input !== 'object') return {};
+  const clean: Record<string, any> = {};
+  for (const [k, v] of Object.entries(input)) {
+    if (FORBIDDEN_METADATA_KEYS.has(k.toLowerCase())) continue;
+    if (v === undefined || v === null) continue;
+    if (typeof v === 'string') {
+      clean[k] = v.slice(0, 300);
+    } else if (typeof v === 'number' || typeof v === 'boolean') {
+      clean[k] = v;
+    } else if (Array.isArray(v)) {
+      clean[k] = v.slice(0, 10).map((item) => (typeof item === 'string' ? item.slice(0, 80) : item));
+    }
+  }
+  return clean;
 }
 
 export const placementStore = {
@@ -398,33 +492,58 @@ export const placementStore = {
   }) {
     ensurePlacementTables();
     const db = getSqliteDb();
-    const existing = db
-      .prepare('SELECT * FROM application_records WHERE user_id = ? AND LOWER(company) = LOWER(?) AND LOWER(job_title) = LOWER(?)')
-      .get(rec.userId, rec.company, rec.jobTitle) as any;
+    const cleanJobId = rec.jobId && String(rec.jobId).trim() ? String(rec.jobId).trim() : null;
+    const existing = cleanJobId
+      ? ((db
+          .prepare('SELECT * FROM application_records WHERE user_id = ? AND job_id = ? LIMIT 1')
+          .get(rec.userId, cleanJobId) as any) ||
+          (db
+            .prepare('SELECT * FROM application_records WHERE user_id = ? AND LOWER(company) = LOWER(?) AND LOWER(job_title) = LOWER(?) LIMIT 1')
+            .get(rec.userId, rec.company, rec.jobTitle) as any))
+      : (db
+          .prepare('SELECT * FROM application_records WHERE user_id = ? AND LOWER(company) = LOWER(?) AND LOWER(job_title) = LOWER(?) LIMIT 1')
+          .get(rec.userId, rec.company, rec.jobTitle) as any);
 
     const now = new Date().toISOString();
     if (existing) {
+      const previousStatus = existing.status as ApplicationStatus;
+      const statusChanged = previousStatus !== rec.status;
+      const appliedAt = rec.appliedAt || (rec.status === 'Submitted' && !existing.applied_at ? now : null);
       db.prepare(`
         UPDATE application_records
-        SET status = ?, cover_letter = COALESCE(?, cover_letter), form_responses = COALESCE(?, form_responses),
-            submission_confirmation = COALESCE(?, submission_confirmation), next_action = COALESCE(?, next_action),
-            notes = COALESCE(?, notes), applied_at = COALESCE(?, applied_at), updated_at = ?
+        SET job_id = COALESCE(job_id, ?),
+            status = ?,
+            cover_letter = COALESCE(?, cover_letter),
+            form_responses = COALESCE(?, form_responses),
+            submission_confirmation = COALESCE(?, submission_confirmation),
+            next_action = COALESCE(?, next_action),
+            notes = COALESCE(?, notes),
+            applied_at = COALESCE(applied_at, ?),
+            updated_at = ?
         WHERE id = ?
       `).run(
+        cleanJobId,
         rec.status,
         rec.coverLetter || null,
         rec.formResponses ? JSON.stringify(rec.formResponses) : null,
         rec.submissionConfirmation || null,
         rec.nextAction || null,
         rec.notes || null,
-        rec.appliedAt || null,
+        appliedAt,
         now,
         existing.id
       );
-      return { duplicate: true, record: db.prepare('SELECT * FROM application_records WHERE id = ?').get(existing.id) as any };
+      return {
+        created: false,
+        duplicate: true,
+        statusChanged,
+        previousStatus,
+        record: db.prepare('SELECT * FROM application_records WHERE id = ?').get(existing.id) as any,
+      };
     }
 
     const id = crypto.randomUUID();
+    const appliedAt = rec.appliedAt || (rec.status === 'Submitted' ? now : null);
     db.prepare(`
       INSERT INTO application_records (
         id, user_id, job_id, company, job_title, apply_url, status, autonomy_mode,
@@ -434,7 +553,7 @@ export const placementStore = {
     `).run(
       id,
       rec.userId,
-      rec.jobId || null,
+      cleanJobId,
       rec.company,
       rec.jobTitle,
       rec.applyUrl,
@@ -447,11 +566,17 @@ export const placementStore = {
       rec.nextAction || null,
       rec.deadline || null,
       rec.notes || null,
-      rec.appliedAt || null,
+      appliedAt,
       now,
       now
     );
-    return { duplicate: false, record: db.prepare('SELECT * FROM application_records WHERE id = ?').get(id) as any };
+    return {
+      created: true,
+      duplicate: false,
+      statusChanged: false,
+      previousStatus: null,
+      record: db.prepare('SELECT * FROM application_records WHERE id = ?').get(id) as any,
+    };
   },
 
   listApplications(userId: string) {
@@ -469,6 +594,19 @@ export const placementStore = {
   updateApplicationStatus(id: string, userId: string, status: ApplicationStatus, notes?: string) {
     ensurePlacementTables();
     const db = getSqliteDb();
+    const existing = db
+      .prepare('SELECT * FROM application_records WHERE id = ? AND user_id = ?')
+      .get(id, userId) as any;
+    if (!existing) {
+      return { application: null, statusChanged: false, previousStatus: null as string | null };
+    }
+
+    const previousStatus = existing.status as ApplicationStatus;
+    const statusChanged = previousStatus !== status;
+    if (!statusChanged && !notes) {
+      return { application: existing, statusChanged: false, previousStatus };
+    }
+
     const now = new Date().toISOString();
     const appliedAt = status === 'Submitted' ? now : null;
     db.prepare(`
@@ -476,34 +614,197 @@ export const placementStore = {
       SET status = ?, notes = COALESCE(?, notes), applied_at = COALESCE(applied_at, ?), updated_at = ?
       WHERE id = ? AND user_id = ?
     `).run(status, notes || null, appliedAt, now, id, userId);
-    return db.prepare('SELECT * FROM application_records WHERE id = ?').get(id) as any;
+    return {
+      application: db.prepare('SELECT * FROM application_records WHERE id = ?').get(id) as any,
+      statusChanged,
+      previousStatus,
+    };
   },
 
-  logAudit(params: { userId: string; applicationId?: string; taskId?: string; action: string; details?: Record<string, any> }) {
+  logAudit(params: {
+    userId: string;
+    eventType?: string;
+    action?: string;
+    entityType?: AuditEntityType;
+    entityId?: string | null;
+    jobId?: string | null;
+    applicationId?: string | null;
+    taskId?: string | null;
+    company?: string | null;
+    jobTitle?: string | null;
+    fromStatus?: string | null;
+    toStatus?: string | null;
+    metadata?: Record<string, any>;
+    details?: Record<string, any>;
+  }): AuditEventRecord {
     ensurePlacementTables();
     const db = getSqliteDb();
+    const id = crypto.randomUUID();
+    const createdAt = new Date().toISOString();
+    const eventType = params.eventType || params.action || 'APPLICATION_CREATED';
+    const entityType: AuditEntityType =
+      params.entityType ||
+      (eventType.startsWith('AGENT_') ? 'agent' : eventType.includes('RESUME') ? 'resume' : 'application');
+
+    const rawMeta = { ...(params.details || {}), ...(params.metadata || {}) };
+    const cleanMeta = sanitizeAuditMetadata(rawMeta);
+    const company = params.company || (typeof rawMeta.company === 'string' ? rawMeta.company : null);
+    const jobTitle =
+      params.jobTitle ||
+      (typeof rawMeta.role === 'string'
+        ? rawMeta.role
+        : typeof rawMeta.jobTitle === 'string'
+        ? rawMeta.jobTitle
+        : null);
+    const fromStatus =
+      params.fromStatus || (typeof rawMeta.fromStatus === 'string' ? rawMeta.fromStatus : null);
+    const toStatus =
+      params.toStatus ||
+      (typeof rawMeta.toStatus === 'string'
+        ? rawMeta.toStatus
+        : typeof rawMeta.status === 'string'
+        ? rawMeta.status
+        : null);
+    const entityId = params.entityId || params.applicationId || params.jobId || params.taskId || null;
+
     db.prepare(`
-      INSERT INTO application_audit_logs (id, user_id, application_id, task_id, action, details, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO application_audit_logs (
+        id, user_id, application_id, task_id, action, details,
+        event_type, entity_type, entity_id, job_id, company, job_title,
+        from_status, to_status, metadata, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      crypto.randomUUID(),
+      id,
       params.userId,
       params.applicationId || null,
       params.taskId || null,
-      params.action,
-      JSON.stringify(params.details || {}),
-      new Date().toISOString()
+      eventType,
+      JSON.stringify(cleanMeta),
+      eventType,
+      entityType,
+      entityId,
+      params.jobId || null,
+      company,
+      jobTitle,
+      fromStatus,
+      toStatus,
+      JSON.stringify(cleanMeta),
+      createdAt
     );
+
+    return {
+      id,
+      user_id: params.userId,
+      event_type: eventType,
+      entity_type: entityType,
+      entity_id: entityId,
+      job_id: params.jobId || null,
+      application_id: params.applicationId || null,
+      task_id: params.taskId || null,
+      company,
+      job_title: jobTitle,
+      from_status: fromStatus,
+      to_status: toStatus,
+      metadata: cleanMeta,
+      created_at: createdAt,
+    };
   },
 
-  listAuditLogs(userId: string, limit = 50) {
+  listAuditLogs(
+    userId: string,
+    opts?: {
+      filter?: 'all' | 'applications' | 'agent' | 'errors';
+      q?: string;
+      limit?: number;
+      offset?: number;
+    }
+  ): { events: AuditEventRecord[]; total: number; hasMore: boolean } {
     ensurePlacementTables();
     const db = getSqliteDb();
-    return (
-      db
-        .prepare('SELECT * FROM application_audit_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT ?')
-        .all(userId, limit) as any[]
-    ).map((r) => ({ ...r, details: JSON.parse(r.details || '{}') }));
+    const rows = db
+      .prepare('SELECT * FROM application_audit_logs WHERE user_id = ? ORDER BY created_at DESC')
+      .all(userId) as any[];
+
+    const normalized: AuditEventRecord[] = rows.map((r) => {
+      let legacyDetails: Record<string, any> = {};
+      let structuredMeta: Record<string, any> = {};
+      try {
+        legacyDetails = r.details ? JSON.parse(r.details) : {};
+      } catch {
+        legacyDetails = {};
+      }
+      try {
+        structuredMeta = r.metadata ? JSON.parse(r.metadata) : {};
+      } catch {
+        structuredMeta = {};
+      }
+      const mergedMeta = { ...legacyDetails, ...structuredMeta };
+      const eventType = String(r.event_type || r.action || 'APPLICATION_CREATED');
+      const entityType = (r.entity_type ||
+        (eventType.startsWith('AGENT_') ? 'agent' : 'application')) as AuditEntityType;
+
+      return {
+        id: String(r.id),
+        user_id: String(r.user_id),
+        event_type: eventType,
+        entity_type: entityType,
+        entity_id: r.entity_id || r.application_id || r.job_id || null,
+        job_id: r.job_id || null,
+        application_id: r.application_id || null,
+        task_id: r.task_id || null,
+        company: r.company || mergedMeta.company || null,
+        job_title: r.job_title || mergedMeta.jobTitle || mergedMeta.role || null,
+        from_status: r.from_status || mergedMeta.fromStatus || null,
+        to_status: r.to_status || mergedMeta.toStatus || mergedMeta.status || null,
+        metadata: mergedMeta,
+        created_at: String(r.created_at),
+      };
+    });
+
+    const filter = opts?.filter || 'all';
+    const q = (opts?.q || '').trim().toLowerCase();
+
+    const filtered = normalized.filter((ev) => {
+      if (filter === 'applications') {
+        if (ev.entity_type !== 'application') return false;
+      } else if (filter === 'agent') {
+        if (ev.entity_type !== 'agent' && !ev.event_type.startsWith('AGENT_')) return false;
+      } else if (filter === 'errors') {
+        const isErr =
+          ev.event_type.includes('ERROR') ||
+          ev.event_type.includes('FAILED') ||
+          Boolean(ev.metadata?.error);
+        if (!isErr) return false;
+      }
+
+      if (q) {
+        const hay = [
+          ev.event_type,
+          ev.company,
+          ev.job_title,
+          ev.from_status,
+          ev.to_status,
+          ev.metadata?.source,
+          ev.metadata?.result,
+          ev.metadata?.error,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const limit = Math.max(1, Math.min(opts?.limit ?? 20, 100));
+    const offset = Math.max(0, opts?.offset ?? 0);
+    const slice = filtered.slice(offset, offset + limit);
+
+    return {
+      events: slice,
+      total: filtered.length,
+      hasMore: offset + slice.length < filtered.length,
+    };
   },
 
   createAgentTask(userId: string, instruction: string, autonomyMode: AutonomyMode) {

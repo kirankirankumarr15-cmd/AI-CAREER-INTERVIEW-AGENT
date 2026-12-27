@@ -78,6 +78,16 @@ export default function LoginPage() {
     }
   };
 
+  const getRedirectDestination = (fallback: string) => {
+    try {
+      const target = new URLSearchParams(window.location.search).get('redirect') || '';
+      if (target.startsWith('/') && !target.startsWith('//') && !target.startsWith('/login')) {
+        return target;
+      }
+    } catch {}
+    return fallback;
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
@@ -135,7 +145,7 @@ export default function LoginPage() {
           if (!se.includes(lowerEmail)) localStorage.setItem('careerpilot_student_emails', JSON.stringify([...se, lowerEmail]));
         } catch {}
         await recordLogin(cleanEmail);
-        router.push('/dashboard');
+        router.push(getRedirectDestination('/dashboard'));
         return;
       }
     } catch {
@@ -179,7 +189,7 @@ export default function LoginPage() {
         } catch {}
       }
       await recordLogin(cleanEmail);
-      router.push(isInstitutionalStaff ? '/admin/dashboard' : '/dashboard');
+      router.push(getRedirectDestination(isInstitutionalStaff ? '/admin/dashboard' : '/dashboard'));
       return;
     }
 
@@ -215,7 +225,7 @@ export default function LoginPage() {
         role: 'student',
       });
       await recordLogin();
-      router.push('/dashboard');
+      router.push(getRedirectDestination('/dashboard'));
       return;
     }
 

@@ -207,36 +207,31 @@ export default function JobsPage() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch('/api/applications', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'prepare',
-          jobId: job.id,
-          company: job.company,
-          jobTitle: job.title,
-          applyUrl: job.applyUrl,
-          status: autonomyMode === 'assisted' ? 'Prepared' : 'Awaiting Approval',
-          autonomyMode,
-          notes: job.match?.explanation || `Prepared from ${job.source}`,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to prepare application');
-      setNotice(
-        data.duplicate
-          ? `Application for ${job.company} (${job.title}) is already in your Applications tracker.`
-          : `Prepared application for ${job.company} — ${job.title}. Opening preparation kit...`
-      );
-      try {
-        sessionStorage.setItem(`prepare_job_${job.id}`, JSON.stringify(job));
-      } catch {
-        // Ignore storage errors
-      }
-      router.push(`/applications/prepare/${encodeURIComponent(job.id)}`);
-    } catch (e: any) {
-      setError(e.message);
+      sessionStorage.setItem(`prepare_job_${job.id}`, JSON.stringify(job));
+    } catch {
+      // Ignore storage errors
     }
+    router.push(`/applications/prepare/${encodeURIComponent(job.id)}`);
+
+    void fetch('/api/applications', {
+      method: 'POST',
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'prepare',
+        jobId: job.id,
+        company: job.company,
+        jobTitle: job.title,
+        applyUrl: job.applyUrl,
+        source: job.source || 'Job Matching',
+        idempotencyKey: `prepare:${job.id}:${autonomyMode === 'assisted' ? 'Prepared' : 'Awaiting Approval'}`,
+        status: autonomyMode === 'assisted' ? 'Prepared' : 'Awaiting Approval',
+        autonomyMode,
+        notes: job.match?.explanation || `Prepared from ${job.source}`,
+      }),
+    }).catch((e: any) => {
+      setError(e?.message || 'Failed to save prepared application');
+    });
   }
 
   const activeJob = jobs.find((j) => j.id === activeJobId) || jobs[0] || null;

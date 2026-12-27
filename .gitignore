@@ -45,7 +45,8 @@ next-env.d.ts
 # supabase local temp
 supabase/.temp/
 
-# local sqlite database
+# local sqlite database & vault files
+/data/
 /data/*.db
 /data/*.db-wal
 /data/*.db-shm

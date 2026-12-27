@@ -14,6 +14,9 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { calculateReadinessIndex, PillarRawInputs } from '@/lib/readiness/calculator';
+import { getAuthenticatedUser } from '@/lib/auth/serverAuth';
+import { getUserOverallPracticeAssessmentScore } from '@/lib/practice/practiceStoreServer';
+import { getPackAttemptHistoryAndStatus } from '@/lib/practice/packs/packEngineServer';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,8 +24,9 @@ export async function GET() {
   try {
     const supabase = await createClient();
     const { data: { user } } = await supabase.auth.getUser();
+    const authUser = user ? { id: user.id, email: user.email } : await getAuthenticatedUser();
 
-    const userId = user?.id || 'candidate_user';
+    const userId = authUser?.id || 'candidate_user';
 
     const inputs: PillarRawInputs = {
       assessmentScore: null,
@@ -108,6 +112,24 @@ export async function GET() {
         // Fall back to baseline calculation
       }
     }
+
+    // Blend live Practice Arena weighted score + Pack test results into Assessments pillar
+    try {
+      const scoresToBlend: number[] = [];
+      const practiceScore = getUserOverallPracticeAssessmentScore(userId);
+      if (practiceScore !== null) scoresToBlend.push(practiceScore);
+      const packHistory = getPackAttemptHistoryAndStatus(userId);
+      if (packHistory.completedAttempts.length > 0) {
+        scoresToBlend.push(Number(packHistory.completedAttempts[0].percentage || 0));
+      }
+      if (scoresToBlend.length > 0) {
+        const avgPractice = Math.round(scoresToBlend.reduce((a, b) => a + b, 0) / scoresToBlend.length);
+        inputs.assessmentScore =
+          inputs.assessmentScore === null || inputs.assessmentScore === undefined
+            ? avgPractice
+            : Math.round((Number(inputs.assessmentScore) + avgPractice) / 2);
+      }
+    } catch {}
 
     // Default baseline values for new student in development if null
     if (inputs.profileScore === null) inputs.profileScore = 75;

@@ -26,7 +26,6 @@ import {
   CheckCircle2,
   X,
 } from 'lucide-react';
-import { SEED_ASSESSMENTS } from '@/lib/assessment/assessment-bank';
 import { usePracticeStore } from '@/store/usePracticeStore';
 
 type CategoryId =
@@ -50,7 +49,6 @@ const categories: {
   badgeClass: string;
   icon: typeof Database;
   iconClass: string;
-  total: number;
 }[] = [
   {
     id: 'dbms',
@@ -60,7 +58,6 @@ const categories: {
     badgeClass: 'bg-blue-50 text-blue-700 border-blue-200',
     icon: Database,
     iconClass: 'bg-blue-50 text-blue-600 border-blue-100',
-    total: 40,
   },
   {
     id: 'dsa',
@@ -70,17 +67,15 @@ const categories: {
     badgeClass: 'bg-violet-50 text-violet-700 border-violet-200',
     icon: GitBranch,
     iconClass: 'bg-violet-50 text-violet-600 border-violet-100',
-    total: 150,
   },
   {
     id: 'oop',
-    title: 'OOP & Architecture',
-    description: 'Inheritance, polymorphism, encapsulation, SOLID principles, and design patterns.',
+    title: 'OOP & System Design',
+    description: 'OOP fundamentals, SOLID principles, design patterns, LLD, and scalable HLD.',
     badge: 'Fundamental',
     badgeClass: 'bg-sky-50 text-sky-700 border-sky-200',
     icon: Layers,
     iconClass: 'bg-sky-50 text-sky-600 border-sky-100',
-    total: 30,
   },
   {
     id: 'os',
@@ -90,7 +85,6 @@ const categories: {
     badgeClass: 'bg-amber-50 text-amber-700 border-amber-200',
     icon: Cpu,
     iconClass: 'bg-amber-50 text-amber-600 border-amber-100',
-    total: 35,
   },
   {
     id: 'cn',
@@ -100,27 +94,24 @@ const categories: {
     badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     icon: Network,
     iconClass: 'bg-emerald-50 text-emerald-600 border-emerald-100',
-    total: 25,
   },
   {
     id: 'web',
-    title: 'Web Technologies & Frontend',
-    description: 'DOM manipulation, React lifecycle, rendering pipelines, CSS layout, and bundle size.',
+    title: 'Frontend & Web',
+    description: 'DOM manipulation, React lifecycle, rendering pipelines, CSS layout, and Web security.',
     badge: 'Full-Stack',
     badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
     icon: Globe,
     iconClass: 'bg-rose-50 text-rose-600 border-rose-100',
-    total: 50,
   },
   {
     id: 'backend',
-    title: 'Backend & System Design',
-    description: 'REST APIs, caching with Redis, message queues, rate limiting, and sharding.',
+    title: 'Backend & APIs',
+    description: 'REST APIs, caching with Redis, message queues, rate limiting, and concurrency.',
     badge: 'Advanced',
     badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
     icon: Boxes,
     iconClass: 'bg-indigo-50 text-indigo-600 border-indigo-100',
-    total: 20,
   },
   {
     id: 'aptitude',
@@ -130,16 +121,85 @@ const categories: {
     badgeClass: 'bg-teal-50 text-teal-700 border-teal-200',
     icon: Brain,
     iconClass: 'bg-teal-50 text-teal-600 border-teal-100',
-    total: 60,
+  },
+];
+
+interface PackSummaryCard {
+  slug: 'tcs-nqt' | 'core-cs' | 'aptitude-sprint';
+  title: string;
+  tag: string;
+  duration: string;
+  description: string;
+  statsLabel: string;
+}
+
+const PRACTICE_PACK_META: PackSummaryCard[] = [
+  {
+    slug: 'tcs-nqt',
+    title: 'TCS NQT & IT Placement Full Mock Test',
+    tag: 'Placement Mock',
+    duration: '190 Min / Generic IT',
+    description:
+      'Mode 1 TCS NQT (Part A 75m + Part B 115m w/ 2 Coding) & Mode 2 Generic IT Placement across 3 full seeded sets (A, B, C).',
+    statsLabel: '3 Full Sets (A, B, C) • No Neg Mark',
+  },
+  {
+    slug: 'core-cs',
+    title: 'Core CS Fundamentals (DSA, DBMS, OS & Networks)',
+    tag: 'Technical Core',
+    duration: 'Diagnostic + 4 Modules',
+    description:
+      '20-question initial diagnostic, 4 deep CS modules with cheat sheets & flashcards, coding drills, and a 40Q timed test.',
+    statsLabel: '4 Modules • Cheat Sheets & Cards',
+  },
+  {
+    slug: 'aptitude-sprint',
+    title: 'Quantitative & Analytical Aptitude Sprint',
+    tag: 'Aptitude Sprint',
+    duration: '20 Q / 20 Min (or 10/10)',
+    description:
+      'Topic-filterable 19-topic sprints with adaptive difficulty (3-streak tuning), worked solutions, shortcuts, and speed charts.',
+    statsLabel: '10 Sprint Sets • 19 Topics',
   },
 ];
 
 export default function PracticePage() {
-  const { subjectStats, attempts, fetchProgress, isLoading } = usePracticeStore();
+  const { subjectStats, fetchProgress, isLoading } = usePracticeStore();
   const [showImportModal, setShowImportModal] = useState(false);
+  const [liveCounts, setLiveCounts] = useState<Record<string, number> | null>(null);
+  const [solvedCounts, setSolvedCounts] = useState<Record<string, number>>({});
+  const [packStates, setPackStates] = useState<
+    Record<
+      string,
+      {
+        hasActiveAttempt: boolean;
+        completedCount: number;
+        latestScorePct: number | null;
+        latestEstimate: string | null;
+        resourceCount: number;
+      }
+    >
+  >({});
 
   useEffect(() => {
     fetchProgress();
+    fetch('/api/practice/questions?counts=1')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.counts) setLiveCounts(data.counts);
+        if (data?.solvedCounts) setSolvedCounts(data.solvedCounts);
+      })
+      .catch(() => {});
+    fetch('/api/practice/packs/status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.packs)) {
+          const map: typeof packStates = {};
+          for (const p of data.packs) map[p.slug] = p;
+          setPackStates(map);
+        }
+      })
+      .catch(() => {});
   }, [fetchProgress]);
   const [csvContent, setCsvContent] = useState('');
   const [importStatus, setImportStatus] = useState<'idle' | 'previewing' | 'committing' | 'done'>('idle');
@@ -239,60 +299,77 @@ export default function PracticePage() {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          {SEED_ASSESSMENTS.map((asmt) => (
-            <motion.div
-              key={asmt.id}
-              whileHover={{ y: -3 }}
-              transition={{ duration: 0.2 }}
-              className="card p-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col justify-between hover:border-blue-400 dark:hover:border-blue-500 hover:shadow-md transition-all group"
-            >
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 uppercase">
-                    {asmt.category}
-                  </span>
-                  <div className="flex items-center gap-1 text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                    <Clock className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-                    <span>{asmt.durationMinutes} Min</span>
+          {PRACTICE_PACK_META.map((pack) => {
+            const pState = packStates[pack.slug];
+            return (
+              <motion.div
+                key={pack.slug}
+                whileHover={{ y: -3 }}
+                transition={{ duration: 0.2 }}
+                className="card p-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col justify-between hover:border-blue-400 dark:hover:border-blue-500 hover:shadow-md transition-all group"
+              >
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 uppercase">
+                      {pack.tag}
+                    </span>
+                    <div className="flex items-center gap-1 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                      <Clock className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                      <span>{pack.duration}</span>
+                    </div>
+                  </div>
+
+                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+                    {pack.title}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed font-medium">
+                    {pack.description}
+                  </p>
+
+                  <div className="py-2 border-y border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                    <span>{pack.statsLabel}</span>
+                    {pState?.latestScorePct !== null && pState?.latestScorePct !== undefined && (
+                      <span className="text-emerald-600">Best/Last: {pState.latestScorePct}%</span>
+                    )}
                   </div>
                 </div>
 
-                <h3 className="text-base font-extrabold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
-                  {asmt.title}
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed font-medium line-clamp-2">
-                  {asmt.description}
-                </p>
-
-                <div className="grid grid-cols-3 gap-2 py-2 border-y border-slate-100 dark:border-slate-800 text-center">
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-400 uppercase">Questions</span>
-                    <p className="text-xs font-black text-slate-800 dark:text-slate-200">{asmt.questionCount}</p>
+                <div className="pt-4 space-y-2">
+                  <div className="flex gap-2">
+                    <Link
+                      href={`/practice/packs/${pack.slug}?action=start`}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition-all"
+                    >
+                      <span>Start</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Link>
+                    {pState?.hasActiveAttempt && (
+                      <Link
+                        href={`/practice/packs/${pack.slug}?action=resume`}
+                        className="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold shadow-sm transition-all"
+                      >
+                        Resume
+                      </Link>
+                    )}
                   </div>
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-400 uppercase">Marks</span>
-                    <p className="text-xs font-black text-slate-800 dark:text-slate-200">{asmt.totalMarks}</p>
-                  </div>
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-400 uppercase">Neg Mark</span>
-                    <p className={`text-xs font-black ${asmt.negativeMarking ? 'text-rose-600' : 'text-slate-400'}`}>
-                      {asmt.negativeMarking ? 'Yes (-0.5)' : 'No'}
-                    </p>
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                    <Link
+                      href={`/practice/packs/${pack.slug}?tab=history`}
+                      className="flex-1 text-center py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      History ({pState?.completedCount ?? 0})
+                    </Link>
+                    <Link
+                      href={`/practice/packs/${pack.slug}?tab=resources`}
+                      className="flex-1 text-center py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      Resources ({pState?.resourceCount ?? 5})
+                    </Link>
                   </div>
                 </div>
-              </div>
-
-              <div className="pt-4">
-                <Link
-                  href={`/practice/exam/${asmt.id}`}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition-all"
-                >
-                  <span>Start Examination</span>
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
-              </div>
-            </motion.div>
-          ))}
+              </motion.div>
+            );
+          })}
         </div>
       </div>
 
@@ -307,8 +384,9 @@ export default function PracticePage() {
             const Icon = category.icon;
             // Show real server-side progress; never show 0 as placeholder while loading
             const stat = subjectStats[category.id];
-            const done = isLoading ? null : (stat?.solved ?? 0);
-            const percent = done !== null && category.total > 0 ? Math.round((done / category.total) * 100) : 0;
+            const totalCount = liveCounts ? (liveCounts[category.id] ?? 0) : null;
+            const done = isLoading ? null : Math.max(solvedCounts[category.id] ?? 0, stat?.solved ?? 0);
+            const percent = done !== null && totalCount && totalCount > 0 ? Math.round((done / totalCount) * 100) : 0;
 
             return (
               <motion.div
@@ -339,7 +417,7 @@ export default function PracticePage() {
                     </div>
                     <div className="mt-2 flex items-center justify-between text-[11px] font-bold">
                       <span className="text-slate-500 dark:text-slate-400">
-                        {done === null ? '—' : `${done} / ${category.total} Done`}
+                        {done === null || totalCount === null ? 'Loading...' : `${done} / ${totalCount} Done`}
                       </span>
                       <span className="text-slate-900 dark:text-white">{percent}%</span>
                     </div>

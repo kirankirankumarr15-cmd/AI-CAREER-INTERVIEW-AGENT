@@ -7,7 +7,7 @@ export interface PreparableJob {
   source?: string;
   description?: string;
   requiredSkills?: string[];
-  match?: { explanation?: string };
+  match?: { explanation?: string; whyMatches?: string };
 }
 
 export async function prepareAndOpenJob(params: {
@@ -23,35 +23,26 @@ export async function prepareAndOpenJob(params: {
     return;
   }
 
-  try {
-    try {
-      sessionStorage.setItem(`prepare_job_${job.id}`, JSON.stringify(job));
-    } catch {
-      // Ignore storage quota errors
-    }
+  // Navigate immediately (<1s perceived latency) while recording the application in background
+  router.push(`/apply/prepare/${encodeURIComponent(job.id)}`);
 
-    const res = await fetch('/api/applications', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'prepare',
-        jobId: job.id,
-        company: job.company,
-        jobTitle: job.title,
-        applyUrl: job.applyUrl || '',
-        status,
-        autonomyMode,
-        notes: job.match?.explanation || `Prepared from ${job.source || 'Job Feed'}`,
-      }),
-    });
-
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      throw new Error(data.error || 'Failed to prepare application');
-    }
-
-    router.push(`/applications/prepare/${encodeURIComponent(job.id)}`);
-  } catch (err: unknown) {
+  void fetch('/api/applications', {
+    method: 'POST',
+    keepalive: true,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'prepare',
+      jobId: job.id,
+      company: job.company,
+      jobTitle: job.title,
+      applyUrl: job.applyUrl || '',
+      source: job.source || 'Apply for Jobs',
+      idempotencyKey: `prepare:${job.id}:${status}`,
+      status,
+      autonomyMode,
+      notes: job.match?.whyMatches || job.match?.explanation || `Prepared from ${job.source || 'Job Feed'}`,
+    }),
+  }).catch((err: unknown) => {
     onError?.(err instanceof Error ? err.message : 'Failed to prepare application');
-  }
+  });
 }

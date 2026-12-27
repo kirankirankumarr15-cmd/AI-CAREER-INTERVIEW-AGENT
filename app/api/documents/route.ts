@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { z } from 'zod';
-import { resolveVaultUser } from '@/lib/vault/resolveUser';
+import { resolveVaultUser, isLocalVaultAllowed } from '@/lib/vault/resolveUser';
+import { serializeError } from '@/lib/vault/errors';
+import { localVaultStore } from '@/lib/vault/localVaultStore';
 
 const UuidSchema = z.string().uuid();
 
@@ -25,26 +27,53 @@ function sanitizeFilename(name: string): string {
   return name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
 }
 
-function mapDbError(error: { message?: string; code?: string; details?: string; hint?: string }): {
-  status: number;
-  friendly: string;
-} {
-  const code = String(error.code || '');
-  const msg = String(error.message || '').toLowerCase();
+function buildErrorResponse(
+  routeTag: string,
+  userId: string | null,
+  err: unknown,
+  fallbackStatus = 500,
+  fallbackFriendly = 'Could not complete documents request. Please retry.'
+) {
+  const serialized = serializeError(err);
+  console.error(`[${routeTag}]`, { userId, error: serialized });
 
-  if (code === '42P01' || msg.includes('does not exist') && msg.includes('relation')) {
-    return { status: 500, friendly: 'Database table missing. Run the Documents Vault SQL migration in Supabase.' };
+  const code = serialized.code || '';
+  const msg = serialized.message.toLowerCase();
+
+  let status = serialized.status || fallbackStatus;
+  let friendly = fallbackFriendly;
+  let errorCode = code || 'DOC_ERROR';
+
+  if (code === '42P01' || (msg.includes('does not exist') && msg.includes('relation'))) {
+    status = 500;
+    errorCode = 'TABLE_MISSING';
+    friendly = 'Database table "documents" is missing. Run the Documents Vault SQL migration in Supabase.';
+  } else if (code === '42703' || (msg.includes('column') && msg.includes('does not exist'))) {
+    status = 500;
+    errorCode = 'SCHEMA_MISMATCH';
+    friendly = 'Database schema mismatch on "documents". Run the Documents Vault SQL migration in Supabase.';
+  } else if (code === '42501' || msg.includes('permission denied') || msg.includes('row-level security')) {
+    status = 403;
+    errorCode = 'PERMISSION_DENIED';
+    friendly = 'Permission denied by database policy. Please sign in again.';
+  } else if (code === 'NoSuchBucket' || msg.includes('bucket not found')) {
+    status = 500;
+    errorCode = 'BUCKET_MISSING';
+    friendly = 'Private Storage bucket "documents" does not exist in Supabase. Run the SQL migration to create it.';
+  } else if (code === '22P02' || msg.includes('invalid input syntax for type uuid')) {
+    status = 400;
+    errorCode = 'INVALID_UUID';
+    friendly = 'Session or document ID is not a valid UUID. Please sign in again.';
   }
-  if (code === '42703' || (msg.includes('column') && msg.includes('does not exist'))) {
-    return { status: 500, friendly: 'Database schema mismatch. Run the Documents Vault SQL migration in Supabase.' };
-  }
-  if (code === '42501' || msg.includes('permission denied') || msg.includes('row-level security')) {
-    return { status: 403, friendly: 'Permission denied. Please sign in again or check RLS policies.' };
-  }
-  if (code === '22P02' || msg.includes('invalid input syntax for type uuid')) {
-    return { status: 400, friendly: 'Session ID format mismatch. Please sign in again.' };
-  }
-  return { status: 500, friendly: 'Could not load documents from database. Please retry.' };
+
+  return NextResponse.json(
+    {
+      error: friendly,
+      code: errorCode,
+      ...(process.env.NODE_ENV !== 'production' ? { debug: serialized } : {}),
+    },
+    { status }
+  );
 }
 
 function normalizeDocumentRow(row: Record<string, any>, signedUrl: string | null) {
@@ -67,10 +96,40 @@ function normalizeDocumentRow(row: Record<string, any>, signedUrl: string | null
 }
 
 export async function GET() {
+  let activeUserId: string | null = null;
   try {
-    const { supabase, storage, user } = await resolveVaultUser();
+    const { supabase, storage, user, authError, mode } = await resolveVaultUser();
     if (!user) {
-      return NextResponse.json({ error: 'Session expired, please log in again.' }, { status: 401 });
+      const serializedAuth = authError ? serializeError(authError) : null;
+      if (serializedAuth) console.error('[GET /api/documents] Auth error:', serializedAuth);
+      return NextResponse.json(
+        {
+          error: 'Session expired, please log in again.',
+          code: 'UNAUTHENTICATED',
+          ...(process.env.NODE_ENV !== 'production' && serializedAuth ? { debug: serializedAuth } : {}),
+        },
+        { status: 401 }
+      );
+    }
+    activeUserId = user.id;
+
+    const buildResponse = (docs: Array<ReturnType<typeof normalizeDocumentRow>>) => {
+      const counts = docs.reduce(
+        (acc, d) => {
+          acc.all += 1;
+          acc[d.type] = (acc[d.type] || 0) + 1;
+          return acc;
+        },
+        { all: 0, resume: 0, cover_letter: 0, certificate: 0, other: 0 } as Record<string, number>
+      );
+      return NextResponse.json({ documents: docs, counts });
+    };
+
+    if (mode === 'local') {
+      const localDocs = localVaultStore
+        .list(user.id)
+        .map((d) => normalizeDocumentRow(d, `/api/documents/${encodeURIComponent(d.id)}/file?mode=preview`));
+      return buildResponse(localDocs);
     }
 
     const { data, error } = await supabase
@@ -80,23 +139,16 @@ export async function GET() {
       .order('created_at', { ascending: false });
 
     if (error) {
-      console.error('[/api/documents] GET query error:', {
-        message: error.message,
-        code: error.code,
-        details: error.details,
-        hint: error.hint,
-        userId: user.id,
-      });
-      const mapped = mapDbError(error);
-      return NextResponse.json(
-        {
-          error: mapped.friendly,
-          ...(process.env.NODE_ENV === 'development'
-            ? { debug: { message: error.message, code: error.code, details: error.details, hint: error.hint } }
-            : {}),
-        },
-        { status: mapped.status }
-      );
+      if (isLocalVaultAllowed()) {
+        const msg = serializeError(error).message.toLowerCase();
+        if (msg.includes('fetch failed') || msg.includes('timeout')) {
+          const localDocs = localVaultStore
+            .list(user.id)
+            .map((d) => normalizeDocumentRow(d, `/api/documents/${encodeURIComponent(d.id)}/file?mode=preview`));
+          return buildResponse(localDocs);
+        }
+      }
+      return buildErrorResponse('GET /api/documents', user.id, error, 500, 'Could not load documents from database.');
     }
 
     const docs = await Promise.all(
@@ -104,37 +156,38 @@ export async function GET() {
         const path = row.file_path || row.storage_path || '';
         let signedUrl: string | null = null;
         if (path && !String(path).startsWith('http')) {
-          const { data: signed } = await storage.storage
+          const { data: signed, error: signErr } = await storage.storage
             .from('documents')
             .createSignedUrl(path, 60);
+          if (signErr) {
+            console.error('[GET /api/documents] createSignedUrl warning:', {
+              userId: user.id,
+              error: serializeError(signErr),
+            });
+          }
           signedUrl = signed?.signedUrl ?? null;
         }
         return normalizeDocumentRow(row, signedUrl);
       })
     );
 
-    const counts = docs.reduce(
-      (acc, d) => {
-        acc.all += 1;
-        acc[d.type] = (acc[d.type] || 0) + 1;
-        return acc;
-      },
-      { all: 0, resume: 0, cover_letter: 0, certificate: 0, other: 0 } as Record<string, number>
-    );
-
-    return NextResponse.json({ documents: docs, counts });
+    return buildResponse(docs);
   } catch (err) {
-    console.error('[/api/documents] GET fatal error:', err);
-    return NextResponse.json({ error: 'Failed to load documents.' }, { status: 500 });
+    return buildErrorResponse('GET /api/documents', activeUserId, err, 500, 'Failed to load documents.');
   }
 }
 
 export async function POST(req: NextRequest) {
+  let activeUserId: string | null = null;
   try {
-    const { supabase, storage, user } = await resolveVaultUser();
+    const { supabase, storage, user, mode } = await resolveVaultUser();
     if (!user) {
-      return NextResponse.json({ error: 'Session expired, please log in again.' }, { status: 401 });
+      return NextResponse.json(
+        { error: 'Session expired, please log in again.', code: 'UNAUTHENTICATED' },
+        { status: 401 }
+      );
     }
+    activeUserId = user.id;
 
     const formData = await req.formData();
     const file = formData.get('file');
@@ -146,20 +199,20 @@ export async function POST(req: NextRequest) {
     const replaceId = replaceIdRaw ? String(replaceIdRaw).trim() : null;
 
     if (!file || !(file instanceof Blob)) {
-      return NextResponse.json({ error: 'Please select a file to upload.' }, { status: 400 });
+      return NextResponse.json({ error: 'Please select a file to upload.', code: 'MISSING_FILE' }, { status: 400 });
     }
 
     const originalName = customName || (file as File).name || 'document';
     const lower = ((file as File).name || originalName).toLowerCase();
     if (!ALLOWED_EXTS.some((ext) => lower.endsWith(ext))) {
       return NextResponse.json(
-        { error: 'Unsupported file type. Allowed: PDF, DOCX, TXT, PNG, JPG.' },
+        { error: 'Unsupported file type. Allowed: PDF, DOCX, TXT, PNG, JPG.', code: 'INVALID_FILE_TYPE' },
         { status: 400 }
       );
     }
 
     if (file.size > MAX_FILE_BYTES) {
-      return NextResponse.json({ error: 'File exceeds the 5 MB limit.' }, { status: 400 });
+      return NextResponse.json({ error: 'File exceeds the 5 MB limit.', code: 'FILE_TOO_LARGE' }, { status: 400 });
     }
 
     const safeName = sanitizeFilename((file as File).name || originalName);
@@ -167,10 +220,59 @@ export async function POST(req: NextRequest) {
     const buffer = Buffer.from(await file.arrayBuffer());
     const mimeType = file.type || 'application/octet-stream';
 
+    if (mode === 'local') {
+      if (replaceId) {
+        const idCheck = UuidSchema.safeParse(replaceId);
+        if (!idCheck.success) {
+          return NextResponse.json({ error: 'Invalid replace document id.', code: 'INVALID_UUID' }, { status: 400 });
+        }
+        const existing = localVaultStore.getById(replaceId, user.id);
+        if (!existing) {
+          return NextResponse.json({ error: 'Document to replace was not found.', code: 'NOT_FOUND' }, { status: 404 });
+        }
+        const savedRel = localVaultStore.saveFileBuffer(filePath, buffer);
+        const updated = localVaultStore.update({
+          id: replaceId,
+          userId: user.id,
+          name: originalName,
+          filePath: savedRel,
+          mimeType,
+          sizeBytes: file.size,
+        });
+        if (existing.file_path) localVaultStore.removeFile(existing.file_path);
+        return NextResponse.json({
+          document: normalizeDocumentRow(
+            updated || existing,
+            `/api/documents/${encodeURIComponent(replaceId)}/file?mode=preview`
+          ),
+        });
+      }
+
+      const savedRel = localVaultStore.saveFileBuffer(filePath, buffer);
+      const inserted = localVaultStore.insert({
+        userId: user.id,
+        name: originalName,
+        type: dbType,
+        category: normalizedCategory,
+        filePath: savedRel,
+        mimeType,
+        sizeBytes: file.size,
+      });
+      return NextResponse.json(
+        {
+          document: normalizeDocumentRow(
+            inserted,
+            `/api/documents/${encodeURIComponent(inserted.id)}/file?mode=preview`
+          ),
+        },
+        { status: 201 }
+      );
+    }
+
     if (replaceId) {
       const idCheck = UuidSchema.safeParse(replaceId);
       if (!idCheck.success) {
-        return NextResponse.json({ error: 'Invalid replace document id.' }, { status: 400 });
+        return NextResponse.json({ error: 'Invalid replace document id.', code: 'INVALID_UUID' }, { status: 400 });
       }
       const { data: existing, error: fetchErr } = await supabase
         .from('documents')
@@ -179,8 +281,11 @@ export async function POST(req: NextRequest) {
         .eq('user_id', user.id)
         .maybeSingle();
 
-      if (fetchErr || !existing) {
-        return NextResponse.json({ error: 'Document to replace was not found.' }, { status: 404 });
+      if (fetchErr) {
+        return buildErrorResponse('POST /api/documents (replace lookup)', user.id, fetchErr);
+      }
+      if (!existing) {
+        return NextResponse.json({ error: 'Document to replace was not found.', code: 'NOT_FOUND' }, { status: 404 });
       }
 
       const { error: uploadErr } = await storage.storage
@@ -188,8 +293,7 @@ export async function POST(req: NextRequest) {
         .upload(filePath, buffer, { contentType: mimeType, upsert: false });
 
       if (uploadErr) {
-        console.error('[/api/documents] Replace storage error:', uploadErr);
-        return NextResponse.json({ error: 'Could not upload replacement file.' }, { status: 500 });
+        return buildErrorResponse('POST /api/documents (replace upload)', user.id, uploadErr, 500, 'Could not upload replacement file.');
       }
 
       const { data: updated, error: updateErr } = await supabase
@@ -207,7 +311,7 @@ export async function POST(req: NextRequest) {
 
       if (updateErr) {
         await storage.storage.from('documents').remove([filePath]);
-        return NextResponse.json({ error: 'Could not update document record.' }, { status: 500 });
+        return buildErrorResponse('POST /api/documents (replace db)', user.id, updateErr, 500, 'Could not update document record.');
       }
 
       const oldPath = existing.file_path || existing.storage_path;
@@ -227,16 +331,11 @@ export async function POST(req: NextRequest) {
       });
 
     if (uploadErr) {
-      console.error('[/api/documents] Storage upload error:', uploadErr);
-      const msg =
-        process.env.NODE_ENV === 'development'
-          ? `Storage upload failed: ${uploadErr.message}`
-          : 'Could not upload file to secure storage. Please try again.';
-      return NextResponse.json({ error: msg }, { status: 500 });
+      return buildErrorResponse('POST /api/documents (storage)', user.id, uploadErr, 500, 'Could not upload file to secure storage.');
     }
 
     let inserted: Record<string, any> | null = null;
-    let dbErr: { message?: string; code?: string; details?: string; hint?: string } | null = null;
+    let dbErr: unknown = null;
 
     const primaryInsert = await supabase
       .from('documents')
@@ -255,8 +354,7 @@ export async function POST(req: NextRequest) {
     inserted = primaryInsert.data;
     dbErr = primaryInsert.error;
 
-    // Fallback for legacy 20261007_documents_schema columns if unified migration hasn't run yet
-    if (dbErr && (dbErr.code === '42703' || String(dbErr.message || '').includes('column'))) {
+    if (dbErr && serializeError(dbErr).code === '42703') {
       const legacyInsert = await supabase
         .from('documents')
         .insert({
@@ -273,17 +371,7 @@ export async function POST(req: NextRequest) {
 
     if (dbErr || !inserted) {
       await storage.storage.from('documents').remove([filePath]);
-      console.error('[/api/documents] Database insert error:', dbErr);
-      const mapped = mapDbError(dbErr || {});
-      return NextResponse.json(
-        {
-          error: mapped.friendly,
-          ...(process.env.NODE_ENV === 'development' && dbErr
-            ? { debug: { message: dbErr.message, code: dbErr.code, details: dbErr.details, hint: dbErr.hint } }
-            : {}),
-        },
-        { status: mapped.status }
-      );
+      return buildErrorResponse('POST /api/documents (db insert)', user.id, dbErr, 500, 'Could not save document record.');
     }
 
     const { data: signed } = await storage.storage
@@ -295,31 +383,50 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
   } catch (err) {
-    console.error('[/api/documents] POST error:', err);
-    return NextResponse.json({ error: 'Upload failed. Please try again.' }, { status: 500 });
+    return buildErrorResponse('POST /api/documents', activeUserId, err, 500, 'Upload failed. Please try again.');
   }
 }
 
 export async function PATCH(req: NextRequest) {
+  let activeUserId: string | null = null;
   try {
-    const { supabase, storage, user } = await resolveVaultUser();
+    const { supabase, storage, user, mode } = await resolveVaultUser();
     if (!user) {
-      return NextResponse.json({ error: 'Session expired, please log in again.' }, { status: 401 });
+      return NextResponse.json({ error: 'Session expired, please log in again.', code: 'UNAUTHENTICATED' }, { status: 401 });
     }
+    activeUserId = user.id;
 
     const body = await req.json();
     const idParsed = UuidSchema.safeParse(body?.id);
     if (!idParsed.success) {
-      return NextResponse.json({ error: 'Invalid document id. Expected a valid UUID.' }, { status: 400 });
+      return NextResponse.json({ error: 'Invalid document id. Expected a valid UUID.', code: 'INVALID_UUID' }, { status: 400 });
     }
     const id = idParsed.data;
 
+    if (mode === 'local') {
+      const updated = localVaultStore.update({
+        id,
+        userId: user.id,
+        name: typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 120) : undefined,
+        isPrimary: typeof body.is_primary === 'boolean' ? body.is_primary : undefined,
+      });
+      if (!updated) {
+        return NextResponse.json({ error: 'Document not found.', code: 'NOT_FOUND' }, { status: 404 });
+      }
+      return NextResponse.json({
+        document: normalizeDocumentRow(updated, `/api/documents/${encodeURIComponent(id)}/file?mode=preview`),
+      });
+    }
+
     if (body.is_primary === true) {
-      await supabase
+      const { error: resetErr } = await supabase
         .from('documents')
         .update({ is_primary: false })
         .eq('user_id', user.id)
         .eq('type', 'resume');
+      if (resetErr) {
+        return buildErrorResponse('PATCH /api/documents (reset primary)', user.id, resetErr);
+      }
     }
 
     const updates: Record<string, unknown> = {};
@@ -339,7 +446,7 @@ export async function PATCH(req: NextRequest) {
       .single();
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 400 });
+      return buildErrorResponse('PATCH /api/documents', user.id, error, 400, 'Failed to update document.');
     }
 
     const path = data?.file_path || data?.storage_path;
@@ -353,46 +460,65 @@ export async function PATCH(req: NextRequest) {
 
     return NextResponse.json({ document: normalizeDocumentRow(data, signedUrl) });
   } catch (err) {
-    console.error('[/api/documents] PATCH error:', err);
-    return NextResponse.json({ error: 'Failed to update document.' }, { status: 500 });
+    return buildErrorResponse('PATCH /api/documents', activeUserId, err, 500, 'Failed to update document.');
   }
 }
 
 export async function DELETE(req: NextRequest) {
+  let activeUserId: string | null = null;
   try {
-    const { supabase, storage, user } = await resolveVaultUser();
+    const { supabase, storage, user, mode } = await resolveVaultUser();
     if (!user) {
-      return NextResponse.json({ error: 'Session expired, please log in again.' }, { status: 401 });
+      return NextResponse.json({ error: 'Session expired, please log in again.', code: 'UNAUTHENTICATED' }, { status: 401 });
     }
+    activeUserId = user.id;
 
     const { searchParams } = new URL(req.url);
     const idParsed = UuidSchema.safeParse(searchParams.get('id'));
     if (!idParsed.success) {
-      return NextResponse.json({ error: 'Invalid document id. Expected a valid UUID.' }, { status: 400 });
+      return NextResponse.json({ error: 'Invalid document id. Expected a valid UUID.', code: 'INVALID_UUID' }, { status: 400 });
     }
     const id = idParsed.data;
 
-    const { data: existing } = await supabase
+    if (mode === 'local') {
+      const removed = localVaultStore.delete(id, user.id);
+      if (!removed) {
+        return NextResponse.json({ error: 'Document not found.', code: 'NOT_FOUND' }, { status: 404 });
+      }
+      return NextResponse.json({ success: true, id });
+    }
+
+    const { data: existing, error: fetchErr } = await supabase
       .from('documents')
       .select('*')
       .eq('id', id)
       .eq('user_id', user.id)
       .maybeSingle();
 
-    const path = existing?.file_path || existing?.storage_path;
-    if (path) {
-      await storage.storage.from('documents').remove([path]);
+    if (fetchErr) {
+      return buildErrorResponse('DELETE /api/documents (lookup)', user.id, fetchErr);
     }
 
-    await supabase
+    const path = existing?.file_path || existing?.storage_path;
+    if (path) {
+      const { error: rmErr } = await storage.storage.from('documents').remove([path]);
+      if (rmErr) {
+        console.error('[DELETE /api/documents] storage remove error:', { userId: user.id, error: serializeError(rmErr) });
+      }
+    }
+
+    const { error: delErr } = await supabase
       .from('documents')
       .delete()
       .eq('id', id)
       .eq('user_id', user.id);
 
+    if (delErr) {
+      return buildErrorResponse('DELETE /api/documents', user.id, delErr);
+    }
+
     return NextResponse.json({ success: true, id });
   } catch (err) {
-    console.error('[/api/documents] DELETE error:', err);
-    return NextResponse.json({ error: 'Failed to delete document.' }, { status: 500 });
+    return buildErrorResponse('DELETE /api/documents', activeUserId, err, 500, 'Failed to delete document.');
   }
 }

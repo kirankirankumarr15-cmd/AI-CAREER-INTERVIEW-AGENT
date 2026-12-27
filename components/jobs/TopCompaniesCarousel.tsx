@@ -3,6 +3,7 @@
 import { useRef, useState, useEffect } from 'react';
 import { ChevronLeft, ChevronRight, Star, X, Loader2 } from 'lucide-react';
 import { TOP_COMPANIES, TopCompany } from '@/lib/jobs/topCompanies';
+import { CompanyLogo } from './CompanyLogo';
 
 interface TopCompaniesCarouselProps {
   selectedCompany: string | null;
@@ -15,43 +16,6 @@ const PASTEL_BOXES = [
   'bg-rose-50/80 dark:bg-rose-950/30',
   'bg-amber-50/80 dark:bg-amber-950/30',
 ];
-
-const AVATAR_COLORS = [
-  'bg-blue-600',
-  'bg-indigo-600',
-  'bg-emerald-600',
-  'bg-violet-600',
-  'bg-sky-600',
-];
-
-function CompanyLogo({ company, index }: { company: TopCompany; index: number }) {
-  const [failed, setFailed] = useState(false);
-  const logoUrl = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(company.domain)}&sz=128`;
-  const avatarBg = AVATAR_COLORS[index % AVATAR_COLORS.length];
-
-  if (failed) {
-    return (
-      <div
-        className={`w-12 h-12 rounded-xl ${avatarBg} text-white font-black text-sm flex items-center justify-center shadow-sm`}
-      >
-        {company.name.slice(0, 2).toUpperCase()}
-      </div>
-    );
-  }
-
-  return (
-    <img
-      src={logoUrl}
-      alt={`${company.name} logo`}
-      className="h-12 max-h-12 w-auto object-contain rounded-lg"
-      onLoad={(e) => {
-        // Google returns a 16x16 generic globe when no favicon exists
-        if (e.currentTarget.naturalWidth <= 16) setFailed(true);
-      }}
-      onError={() => setFailed(true)}
-    />
-  );
-}
 
 function CompanyCard({
   company,
@@ -77,7 +41,7 @@ function CompanyCard({
       }`}
     >
       <div className="h-12 flex items-center justify-center">
-        <CompanyLogo company={company} index={index} />
+        <CompanyLogo company={company.name} domain={company.domain} index={index} />
       </div>
 
       <div className={`w-full rounded-xl px-3 py-2 ${pastel}`}>

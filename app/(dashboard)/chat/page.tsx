@@ -116,6 +116,7 @@ export default function ChatPage() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const skipNextMessageLoadRef = useRef(false);
 
   // Auto-scroll to bottom of conversation
   const scrollToBottom = useCallback(() => {
@@ -152,12 +153,20 @@ export default function ChatPage() {
       setMessages([]);
       return;
     }
+    if (skipNextMessageLoadRef.current) {
+      skipNextMessageLoadRef.current = false;
+      return;
+    }
+    if (activeSessionId === 'guest_session') {
+      return;
+    }
 
     async function loadMessages() {
       try {
         const res = await fetch(`/api/chat/messages?sessionId=${activeSessionId}`);
         if (res.ok) {
           const data = await res.json();
+          if (data.isGuest) return;
           setMessages(
             (data.messages || []).map((m: any) => ({
               id: m.id,
@@ -349,6 +358,13 @@ export default function ChatPage() {
           sessionId: activeSessionId,
           attachedContent: attachedFile?.content,
           rememberAcrossChats,
+          profileState: {
+            fullName: profile.fullName,
+            targetRole: profile.targetRole,
+            readinessScore: profile.readinessScore ?? 0,
+            skills,
+            projects,
+          },
         }),
       });
 
@@ -382,6 +398,7 @@ export default function ChatPage() {
 
               if (eventData.type === 'meta') {
                 if (eventData.sessionId && eventData.sessionId !== activeSessionId) {
+                  skipNextMessageLoadRef.current = true;
                   setActiveSessionId(eventData.sessionId);
                   loadSessions();
                 }
@@ -632,8 +649,8 @@ export default function ChatPage() {
     },
     {
       title: 'Resume & Job Readiness',
-      desc: `Evaluate my readiness score (${profile.readinessScore || 65}%) for upcoming openings.`,
-      prompt: `My career readiness score is currently ${profile.readinessScore || 65}%. What concrete project or certificate will give me the highest score increase?`,
+      desc: `Evaluate my readiness score (${profile.readinessScore ?? 0}%) for upcoming openings.`,
+      prompt: `My career readiness score is currently ${profile.readinessScore ?? 0}%. What concrete project or certificate will give me the highest score increase?`,
     },
   ];
 
@@ -942,12 +959,13 @@ export default function ChatPage() {
                             <ReactMarkdown
                               remarkPlugins={[remarkGfm]}
                               components={{
-                                code({ node, inline, className, children, ...props }: any) {
+                                code({ className, children }: any) {
                                   const match = /language-(\w+)/.exec(className || '');
                                   const codeText = String(children).replace(/\n$/, '');
                                   const codeId = `code-${Math.random()}`;
+                                  const isBlock = Boolean(match) || codeText.includes('\n');
 
-                                  if (!inline) {
+                                  if (isBlock) {
                                     return (
                                       <div className="my-2 rounded-lg bg-slate-900 border border-slate-800 overflow-hidden font-mono text-[11px]">
                                         <div className="flex items-center justify-between px-3 py-1.5 bg-slate-950/80 border-b border-slate-800 text-slate-400 text-[10px]">

@@ -1,13 +1,18 @@
 import { NextResponse } from 'next/server';
 import { resolveVaultUser } from '@/lib/vault/resolveUser';
+import { serializeError } from '@/lib/vault/errors';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
   try {
-    const { supabase, user } = await resolveVaultUser();
+    const { supabase, user, mode } = await resolveVaultUser();
     if (!user) {
       return NextResponse.json({ error: 'Unauthenticated.' }, { status: 401 });
+    }
+
+    if (mode === 'local') {
+      return NextResponse.json({ reports: [] });
     }
 
     const reports: Array<{
@@ -91,7 +96,15 @@ export async function GET() {
     reports.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
     return NextResponse.json({ reports });
   } catch (err) {
-    console.error('[/api/documents/reports] GET error:', err);
-    return NextResponse.json({ error: 'Failed to load reports.' }, { status: 500 });
+    const serialized = serializeError(err);
+    console.error('[GET /api/documents/reports] Error:', serialized);
+    return NextResponse.json(
+      {
+        error: 'Failed to load reports.',
+        code: serialized.code || 'REPORTS_ERROR',
+        ...(process.env.NODE_ENV !== 'production' ? { debug: serialized } : {}),
+      },
+      { status: 500 }
+    );
   }
 }

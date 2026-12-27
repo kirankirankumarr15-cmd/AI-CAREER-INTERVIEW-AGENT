@@ -1,11 +1,47 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { nodeDb } from '@/lib/db/nodeDb';
+import { getAuthenticatedUser } from '@/lib/auth/serverAuth';
+import {
+  getArenaQuestionById,
+  getArenaQuestionsForCategory,
+  getLiveCategoryCounts,
+  getUserSolvedCountsByCategory,
+} from '@/lib/practice/practiceStoreServer';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
+    const countsOnly = searchParams.get('counts') === '1';
+    if (countsOnly) {
+      const user = await getAuthenticatedUser();
+      return NextResponse.json({
+        success: true,
+        counts: getLiveCategoryCounts(),
+        solvedCounts: user ? getUserSolvedCountsByCategory(user.id) : {},
+      });
+    }
+
+    const questionId = searchParams.get('id');
+    if (questionId) {
+      const q = getArenaQuestionById(questionId);
+      if (!q) {
+        return NextResponse.json({ success: false, error: 'Question not found.' }, { status: 404 });
+      }
+      return NextResponse.json({ success: true, question: q });
+    }
+
+    const category = searchParams.get('category');
+    if (category) {
+      const arenaQuestions = getArenaQuestionsForCategory(category);
+      return NextResponse.json({
+        success: true,
+        questions: arenaQuestions,
+        total: arenaQuestions.length,
+      });
+    }
+
     const subjectId = searchParams.get('subject') || undefined;
     const topic = searchParams.get('topic') || undefined;
     const difficulty = searchParams.get('difficulty') || undefined;

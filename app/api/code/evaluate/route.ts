@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { callGeminiJSON } from '@/lib/ai/gemini';
+import { getAuthenticatedUser } from '@/lib/auth/serverAuth';
+import { checkRateLimit, rateLimitResponse } from '@/lib/rag/rateLimit';
 
 const JUDGE0_LANGUAGE_IDS: Record<string, number> = {
   c: 50,
@@ -54,6 +56,11 @@ async function runOnJudge0(code: string, language: string, stdin = '') {
 
 export async function POST(req: Request) {
   try {
+    const user = await getAuthenticatedUser();
+    const rlKey = user ? `code-eval:${user.id}` : 'code-eval:anon';
+    const rl = checkRateLimit(rlKey, 25, 60 * 1000);
+    if (!rl.ok) return rateLimitResponse(rl.resetAt);
+
     const { code, language, title, description, examples, stdin } = await req.json();
 
     const codeWithoutComments = typeof code === 'string'
