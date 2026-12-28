@@ -127,6 +127,7 @@ function ensureArenaTables() {
       follow_ups_json = CASE WHEN practice_arena_questions.ai_generated = 0 THEN excluded.follow_ups_json ELSE practice_arena_questions.follow_ups_json END,
       expected_complexity = CASE WHEN practice_arena_questions.ai_generated = 0 THEN excluded.expected_complexity ELSE practice_arena_questions.expected_complexity END,
       code_samples_json = CASE WHEN practice_arena_questions.ai_generated = 0 THEN excluded.code_samples_json ELSE practice_arena_questions.code_samples_json END,
+      starter_code_json = CASE WHEN practice_arena_questions.ai_generated = 0 THEN excluded.starter_code_json ELSE practice_arena_questions.starter_code_json END,
       resources_json = CASE WHEN practice_arena_questions.ai_generated = 0 THEN excluded.resources_json ELSE practice_arena_questions.resources_json END,
       companies_json = CASE WHEN practice_arena_questions.ai_generated = 0 THEN excluded.companies_json ELSE practice_arena_questions.companies_json END
   `);
@@ -216,7 +217,8 @@ function rowToQuestion(row: Record<string, unknown>): Question {
     keyPoints: safeJson(String(row.key_points_json || '[]'), []),
     followUps: safeJson(String(row.follow_ups_json || '[]'), []),
     expectedComplexity: String(row.expected_complexity || '') || undefined,
-    testCases: [],
+    testCases: allQuestions.find((sq) => sq.id === String(row.id))?.testCases || [],
+    referenceSolution: allQuestions.find((sq) => sq.id === String(row.id))?.referenceSolution,
     codeSamples: safeJson(String(row.code_samples_json || '{}'), {}),
     starterCode: safeJson(String(row.starter_code_json || '{}'), {}),
     resources: safeJson(String(row.resources_json || '[]'), []),

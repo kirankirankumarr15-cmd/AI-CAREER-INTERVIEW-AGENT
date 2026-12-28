@@ -361,7 +361,7 @@ Return ONLY a valid JSON object matching this schema:
   const feedbackImprovement = missedEvidence.length
     ? `To make the answer more complete, explain ${missedEvidence.join(' and ')} using your own words or an equivalent example.`
     : !hasReasoning
-      ? 'Explain why your approach works and mention one trade-off or edge case.'
+      ? 'Add one concrete trade-off, edge case, or complexity bound to strengthen your explanation.'
       : !hasApplication
         ? 'Add a concrete example showing how you applied this concept in a project or system.'
         : 'Quantify the outcome and explain how you validated the result.';
@@ -447,11 +447,9 @@ export function buildContextualFollowUp(studentAnswer: string): { acknowledgment
       nextQuestion: "Let's move to a core technical question: can you explain a data structure or system design concept you've used in a recent project, and why you chose it?",
     };
   }
-  const sentence = text.split(/(?<=[.?!])\s+/).find((part) => part.split(/\s+/).length >= 6) || text;
-  const clip = sentence.replace(/"/g, '').slice(0, 170);
   return {
-    acknowledgment: name ? `Thanks, ${name}. I follow that.` : 'Thanks, I follow that.',
-    nextQuestion: `You said "${clip}". What did you personally do, and what was the result?`,
+    acknowledgment: name ? `Got it, ${name}.` : 'Got it.',
+    nextQuestion: 'Can you walk me through a concrete example or the key trade-offs involved?',
   };
 }
 

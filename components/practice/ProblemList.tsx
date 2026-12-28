@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { usePracticeStore } from '@/store/usePracticeStore';
 import { Question } from '@/lib/practice/questions';
-import { Play, CheckCircle2, Circle, Flame, Building2, Hash, ArrowRight, Bookmark, BookmarkCheck } from 'lucide-react';
+import { Play, CheckCircle2, Circle, Flame, Building2, Hash, ArrowRight, Bookmark, BookmarkCheck, Search } from 'lucide-react';
 
 interface ProblemListProps {
   questions: Question[];
@@ -50,18 +50,30 @@ function getSupportedLanguages(q: Question): Array<{ key: string; label: string;
 
 export function ProblemList({ questions }: ProblemListProps) {
   const { attempts, bookmarkedIds, toggleBookmark, fetchProgress } = usePracticeStore();
+  const [searchQuery, setSearchQuery] = useState<string>('');
   const [filterTopic, setFilterTopic] = useState<string>('all');
   const [filterDifficulty, setFilterDifficulty] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [filterLanguage, setFilterLanguage] = useState<string>('all');
+  const [page, setPage] = useState<number>(1);
+  const PAGE_SIZE = 25;
 
   useEffect(() => {
     fetchProgress();
   }, [fetchProgress]);
 
+  useEffect(() => {
+    setPage(1);
+  }, [searchQuery, filterTopic, filterDifficulty, filterStatus, filterLanguage]);
+
   const topics = Array.from(new Set(questions.map((q) => q.subtopic || q.topic))).sort();
 
   const filteredQuestions = questions.filter((q) => {
+    if (searchQuery.trim()) {
+      const needle = searchQuery.trim().toLowerCase();
+      const hay = `${q.number} ${q.title} ${q.topic} ${q.subtopic || ''} ${(q.tags || []).join(' ')}`.toLowerCase();
+      if (!hay.includes(needle)) return false;
+    }
     const qTopic = q.subtopic || q.topic;
     if (filterTopic !== 'all' && qTopic !== filterTopic && q.topic !== filterTopic) return false;
     if (filterDifficulty !== 'all' && q.difficulty !== filterDifficulty) return false;
@@ -81,6 +93,10 @@ export function ProblemList({ questions }: ProblemListProps) {
     return true;
   });
 
+  const totalPages = Math.max(1, Math.ceil(filteredQuestions.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const paginatedQuestions = filteredQuestions.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
   const getDifficultyColor = (diff: string) => {
     switch (diff.toLowerCase()) {
       case 'easy': return 'text-emerald-600 bg-emerald-50 border-emerald-200';
@@ -99,9 +115,16 @@ export function ProblemList({ questions }: ProblemListProps) {
   return (
     <div className="space-y-6">
       {/* Filters */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm flex flex-wrap gap-4 items-center">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Filters:</span>
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm flex flex-wrap gap-3 items-center">
+        <div className="relative flex-1 min-w-[200px] max-w-xs">
+          <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search by title, topic, #..."
+            className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg outline-none focus:border-blue-400 text-slate-700"
+          />
         </div>
 
         <select
@@ -156,7 +179,7 @@ export function ProblemList({ questions }: ProblemListProps) {
 
       {/* Question List */}
       <div className="grid grid-cols-1 gap-3">
-        {filteredQuestions.map((q) => {
+        {paginatedQuestions.map((q) => {
           const attempt = attempts[q.id];
           const isSolved = attempt?.status === 'solved' || attempt?.isCorrect === true;
           const isBookmarked = bookmarkedIds.includes(q.id);
@@ -252,6 +275,7 @@ export function ProblemList({ questions }: ProblemListProps) {
             <p className="text-slate-500 text-sm">Try resetting topic, difficulty, status, or language filters.</p>
             <button
               onClick={() => {
+                setSearchQuery('');
                 setFilterTopic('all');
                 setFilterDifficulty('all');
                 setFilterStatus('all');
@@ -261,6 +285,32 @@ export function ProblemList({ questions }: ProblemListProps) {
             >
               Clear Filters
             </button>
+          </div>
+        )}
+
+        {totalPages > 1 && (
+          <div className="flex items-center justify-between bg-white border border-slate-200 rounded-2xl px-4 py-3 shadow-sm">
+            <span className="text-xs font-semibold text-slate-500">
+              Page {safePage} of {totalPages} ({filteredQuestions.length} problems)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
           </div>
         )}
       </div>

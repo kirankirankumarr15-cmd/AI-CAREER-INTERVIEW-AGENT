@@ -10,6 +10,14 @@ import {
 
 export const dynamic = 'force-dynamic';
 
+function sanitizeForStudent<T extends { testCases?: Array<{ isHidden?: boolean }>; referenceSolution?: string }>(q: T): T {
+  const { referenceSolution: _omit, ...rest } = q;
+  return {
+    ...rest,
+    testCases: Array.isArray(q.testCases) ? q.testCases.filter((tc) => !tc.isHidden) : [],
+  } as T;
+}
+
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
@@ -29,12 +37,12 @@ export async function GET(req: NextRequest) {
       if (!q) {
         return NextResponse.json({ success: false, error: 'Question not found.' }, { status: 404 });
       }
-      return NextResponse.json({ success: true, question: q });
+      return NextResponse.json({ success: true, question: sanitizeForStudent(q) });
     }
 
     const category = searchParams.get('category');
     if (category) {
-      const arenaQuestions = getArenaQuestionsForCategory(category);
+      const arenaQuestions = getArenaQuestionsForCategory(category).map(sanitizeForStudent);
       return NextResponse.json({
         success: true,
         questions: arenaQuestions,

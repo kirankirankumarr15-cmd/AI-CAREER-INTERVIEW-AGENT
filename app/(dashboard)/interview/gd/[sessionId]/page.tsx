@@ -101,10 +101,21 @@ export default function GroupDiscussionRoomPage() {
     (text: string, speakerName: string) => {
       if (isMuted) return;
       setActiveSpeaker(speakerName);
+      const lower = speakerName.toLowerCase();
+      const ttsOpts =
+        lower.includes('rohan')
+          ? { voiceGender: 'male' as const, voiceId: 'pNInz6obpgDQGcFmaJgB', pitch: 0.88, rate: 1.0 }
+          : lower.includes('sharma') || lower.includes('moderator')
+          ? { voiceGender: 'male' as const, voiceId: 'ErXwobaYiN019PkySvjV', pitch: 0.76, rate: 0.92 }
+          : lower.includes('sneha')
+          ? { voiceGender: 'female' as const, voiceId: 'EXAVITQu4vr4xnSDxMaL', pitch: 1.16, rate: 1.02 }
+          : { voiceGender: 'female' as const, voiceId: 'EXAVITQu4vr4xnSDxMaL', pitch: 1.1 };
+
       ttsEngine.speak(
         text,
         () => setActiveSpeaker(speakerName),
-        () => setActiveSpeaker(null)
+        () => setActiveSpeaker(null),
+        ttsOpts
       );
     },
     [isMuted]

@@ -4,6 +4,8 @@ export interface TTSOptions {
   volume?: number;
   voiceURI?: string;
   lang?: string;
+  voiceId?: string;
+  voiceGender?: 'male' | 'female';
 }
 
 export class TextToSpeechEngine {
@@ -71,7 +73,10 @@ export class TextToSpeechEngine {
         const res = await fetch('/api/speech/speak', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: cleanText }),
+          body: JSON.stringify({
+            text: cleanText,
+            ...(opts.voiceId ? { voiceId: opts.voiceId } : {}),
+          }),
           signal: ctrl.signal,
         });
         clearTimeout(fetchTimer);
@@ -153,14 +158,36 @@ export class TextToSpeechEngine {
 
     const pickVoice = () => {
       const voices = this.voices.length > 0 ? this.voices : this.synth!.getVoices();
-      return (opts.voiceURI && voices.find((v) => v.voiceURI === opts.voiceURI))
-        || voices.find((v) => /female|neerja|zira|samantha|victoria|jenny|aria|karen|moira|tessa/i.test(v.name) && v.lang.startsWith('en'))
+      if (opts.voiceURI) {
+        const exact = voices.find((v) => v.voiceURI === opts.voiceURI);
+        if (exact) return exact;
+      }
+      if (opts.voiceGender === 'male') {
+        return (
+          voices.find(
+            (v) =>
+              /\b(male|david|mark|daniel|alex|fred|george|rishi|prabhat|guy|andrew|brian|christopher|eric|ryan|roger|steffan)\b/i.test(
+                v.name
+              ) &&
+              !/female/i.test(v.name) &&
+              v.lang.startsWith('en')
+          ) ||
+          voices.find((v) => (v.name.includes('Google') || v.name.includes('Natural')) && v.lang.startsWith('en')) ||
+          voices.find((v) => v.lang.startsWith('en-US') || v.lang.startsWith('en-GB') || v.lang.startsWith('en'))
+        );
+      }
+      return (
+        voices.find((v) => /female|neerja|zira|samantha|victoria|jenny|aria|karen|moira|tessa/i.test(v.name) && v.lang.startsWith('en'))
         || voices.find((v) => (v.name.includes('Google') || v.name.includes('Natural')) && v.lang.startsWith('en'))
-        || voices.find((v) => v.lang.startsWith('en-US') || v.lang.startsWith('en-GB') || v.lang.startsWith('en'));
+        || voices.find((v) => v.lang.startsWith('en-US') || v.lang.startsWith('en-GB') || v.lang.startsWith('en'))
+      );
     };
 
     const selected = pickVoice();
     if (selected) utterance.voice = selected;
+    if (opts.voiceGender === 'male' && opts.pitch === undefined && selected && /female|neerja|zira|samantha|victoria|jenny|aria|karen|moira|tessa/i.test(selected.name)) {
+      utterance.pitch = 0.85;
+    }
 
     const finish = () => {
       if (gen !== this.generation) return;

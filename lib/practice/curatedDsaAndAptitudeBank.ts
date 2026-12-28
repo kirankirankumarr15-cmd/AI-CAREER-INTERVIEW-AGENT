@@ -1,4 +1,6 @@
 import type { Question } from './questions.ts';
+import { DSA_EXTENDED_QUESTIONS } from './dsaExtendedBank.ts';
+import { DSA_BATCH_100 } from './dsaBatch100.ts';
 
 function mkDsa(
   num: number,
@@ -216,6 +218,8 @@ export const curatedDsaQuestions: Question[] = [
       cpp: `long long totalOps(int n) { long long ops=0,cap=1; for(int i=1;i<=n;i++){ if(i>cap){ ops+=cap; cap*=2; } ops++; } return ops; }`,
     }
   ),
+  ...DSA_EXTENDED_QUESTIONS,
+  ...DSA_BATCH_100,
 ];
 
 export const curatedAptitudeQuestions: Question[] = [

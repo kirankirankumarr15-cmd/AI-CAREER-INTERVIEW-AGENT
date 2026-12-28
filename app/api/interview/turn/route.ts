@@ -29,6 +29,7 @@ import { learningStore } from '@/lib/ai/learningStore';
 import { getStudentLongTermMemory } from '@/lib/ai/studentMemory';
 import { getQuestionsForTrack } from '@/lib/interview/questionBank';
 import { computeVoiceMetrics } from '@/lib/interview/agentPrompts';
+import { classifyCandidateIntent, buildNonAnswerReply } from '@/lib/interview/intent';
 
 export const runtime = 'nodejs';
 export const maxDuration = 30;
@@ -250,6 +251,41 @@ async function handleInterviewTurn(req: Request, onSpeechDelta?: (delta: string,
       console.warn('[InterviewTurn] RAG retrieval warning:', ragErr);
     }
     const retrievalLatencyMs = Date.now() - retrievalStartMs;
+
+    // 2.5 Intent Layer: classify before evaluation so social/meta/noise turns are never scored
+    if (!parsed.data.skipped) {
+      const intentResult = await classifyCandidateIntent({
+        rawText: studentAnswer,
+        currentQuestion: lastQuestion,
+        stage: lastQuestionCategory || 'Interview',
+        recentTurns: (conversationHistory || []).slice(-6).map((t) => ({ role: t.role, text: t.text })),
+      });
+
+      if (intentResult.intent !== 'ANSWER') {
+        const questionsLeft = Math.max(0, totalTurns - turnIndex);
+        const reply = buildNonAnswerReply({
+          intent: intentResult.intent,
+          currentQuestion: lastQuestion,
+          questionsLeft,
+        });
+        return NextResponse.json({
+          next: {
+            acknowledgment: reply.acknowledgment,
+            nextQuestionText: reply.nextQuestion,
+            category: lastQuestionCategory,
+            currentDifficulty: difficulty,
+            expectedConcepts: [],
+            answerAnalysis: '',
+            feedback: '',
+            isInterviewComplete: false,
+            isNonAnswer: true,
+            intent: intentResult.intent,
+          },
+          intent: intentResult.intent,
+          memory: { topicsAsked: [], weakAreasDetected: [] },
+        });
+      }
+    }
 
     // 3. Intelligent Multi-Rubric Evaluation (Technical accuracy, Relevance, Communication, Structure, Problem-solving)
     const evaluationStartMs = Date.now();

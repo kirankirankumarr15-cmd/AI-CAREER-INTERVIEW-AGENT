@@ -181,7 +181,9 @@ export default function AdminPrivacyPage() {
             <ShieldCheck className="h-5 w-5 text-emerald-600" />
           </div>
           <div className="text-2xl font-bold text-slate-900 mt-2">
-            {policy?.complianceStats.complianceRate ?? 100}%
+            {policy && policy.complianceStats.totalStudents > 0
+              ? `${policy.complianceStats.complianceRate}%`
+              : 'N/A'}
           </div>
           <p className="text-xs text-slate-500 mt-1">Active verified consent coverage</p>
         </div>
@@ -309,7 +311,7 @@ export default function AdminPrivacyPage() {
                   <th className="p-3">Request Type</th>
                   <th className="p-3">Details / Reason</th>
                   <th className="p-3">Filed On</th>
-                  <th className="p-3">30-Day Due Date</th>
+                  <th className="p-3">Target Due Date</th>
                   <th className="p-3">Status</th>
                   <th className="p-3 text-right">Action</th>
                 </tr>
@@ -411,7 +413,7 @@ export default function AdminPrivacyPage() {
                       : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                   }`}
                 >
-                  {p.is_required ? 'Mandatory Basis' : 'Freely Revocable'}
+                  {p.is_required ? 'Core Processing (Notice-Based)' : 'Consent-Based (Revocable)'}
                 </span>
               </div>
               <p className="text-xs text-slate-600">{p.description}</p>

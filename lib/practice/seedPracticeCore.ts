@@ -39,13 +39,13 @@ export async function generatePracticeBatch(params: {
   modelName?: string;
 }): Promise<GeneratedPracticeItem[]> {
   const genAI = new GoogleGenerativeAI(params.apiKey);
-  const model = genAI.getGenerativeModel({
-    model: params.modelName || process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
-    generationConfig: {
-      temperature: 0.35,
-      responseMimeType: 'application/json',
-    },
-  });
+  const candidateModels = Array.from(
+    new Set([
+      params.modelName || process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+      'gemini-2.5-flash',
+      'gemini-2.0-flash',
+    ])
+  );
 
   const existingPreview = params.existingTitles.slice(0, 60).join(' | ');
   const prompt = `Generate ${params.count} completely original interview practice questions for the "${params.category}" category in a Software Engineering / Campus Placement Practice Hub.
@@ -82,7 +82,14 @@ CRITICAL RULES:
 }`;
 
   let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (const modelId of candidateModels) {
+    const model = genAI.getGenerativeModel({
+      model: modelId,
+      generationConfig: {
+        temperature: 0.35,
+        responseMimeType: 'application/json',
+      },
+    });
     try {
       const result = await model.generateContent(prompt);
       const rawText = result.response.text().trim();
