@@ -32,15 +32,8 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // Root route check: unauthenticated requests go to /login, active sessions go to /dashboard
+  // Root route always goes to /login first; users proceed to /dashboard after signing in
   if (pathname === '/') {
-    const sessionCookie = request.cookies.get('careerpilot_session')?.value;
-    const userIdCookie = request.cookies.get('careerpilot_user_id')?.value;
-    if (sessionCookie === 'active' && userIdCookie && userIdCookie.trim() !== '') {
-      const url = request.nextUrl.clone();
-      url.pathname = '/dashboard';
-      return NextResponse.redirect(url);
-    }
     const url = request.nextUrl.clone();
     url.pathname = '/login';
     return NextResponse.redirect(url);

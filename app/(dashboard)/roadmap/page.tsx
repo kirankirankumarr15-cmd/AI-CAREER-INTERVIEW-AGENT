@@ -329,28 +329,74 @@ export default function DynamicRoadmapPage() {
           {todayTasks.map((t) => (
             <div
               key={t.id}
-              onClick={() => handleToggleTask(t)}
+              role="button"
+              tabIndex={0}
+              onClick={() => handleLaunchActivity(t, plan.currentWeek)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  handleLaunchActivity(t, plan.currentWeek);
+                }
+              }}
               className={`p-3.5 rounded-xl border text-left cursor-pointer transition-all flex items-start gap-3 ${
                 t.isCompleted
-                  ? 'bg-blue-50/70 border-blue-300 text-slate-500 line-through'
+                  ? 'bg-emerald-50/50 border-emerald-200 text-slate-600'
+                  : t.status === 'in_progress'
+                  ? 'bg-blue-50/40 border-blue-300 hover:border-blue-400 hover:shadow-sm'
                   : 'bg-white border-slate-200 hover:border-blue-400 hover:shadow-sm'
               }`}
             >
-              <button className="mt-0.5 shrink-0">
+              <span className="mt-0.5 shrink-0" aria-hidden="true">
                 {t.isCompleted ? (
-                  <CheckCircle2 className="h-4 w-4 text-blue-600" />
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                ) : t.status === 'needs_revision' ? (
+                  <AlertTriangle className="h-4 w-4 text-amber-500" />
+                ) : t.status === 'in_progress' ? (
+                  <Clock className="h-4 w-4 text-blue-600" />
                 ) : (
-                  <Circle className="h-4 w-4 text-slate-300 hover:text-blue-500" />
+                  <Circle className="h-4 w-4 text-slate-300" />
                 )}
-              </button>
-              <div className="space-y-1">
-                <span className="text-[10px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
-                  {t.category}
-                </span>
+              </span>
+              <div className="space-y-1 flex-1 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                    {t.category}
+                  </span>
+                  <span
+                    className={`text-[10px] font-bold ${
+                      t.isCompleted
+                        ? 'text-emerald-700'
+                        : t.status === 'needs_revision'
+                        ? 'text-amber-600'
+                        : t.status === 'in_progress'
+                        ? 'text-blue-600'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {t.isCompleted
+                      ? 'Completed'
+                      : t.status === 'needs_revision'
+                      ? 'Needs Revision'
+                      : t.status === 'in_progress'
+                      ? 'In Progress'
+                      : 'Not Started'}
+                  </span>
+                </div>
                 <p className="text-xs font-bold text-slate-900 leading-snug">{t.title}</p>
-                <span className="text-[10px] text-slate-400 font-medium flex items-center gap-1">
-                  <Clock className="h-3 w-3" /> {t.estimatedMinutes} min
-                </span>
+                <div className="flex items-center justify-between pt-0.5">
+                  <span className="text-[10px] text-slate-400 font-medium flex items-center gap-1">
+                    <Clock className="h-3 w-3" /> {t.estimatedMinutes} min
+                  </span>
+                  <span className="text-[10px] font-bold text-blue-600">
+                    {t.isCompleted
+                      ? 'Review Results →'
+                      : t.status === 'needs_revision'
+                      ? 'Retry Assessment →'
+                      : t.status === 'in_progress'
+                      ? 'Continue Activity →'
+                      : 'Launch Activity →'}
+                  </span>
+                </div>
               </div>
             </div>
           ))}

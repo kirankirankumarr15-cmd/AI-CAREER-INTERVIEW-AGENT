@@ -78,6 +78,22 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, task: res.task });
     }
 
+    const existingPlan = getActiveRoadmap(userId);
+    const matchedTask = existingPlan?.weeks.flatMap((w) => w.tasks).find((t) => t.id === taskId);
+    if (
+      matchedTask &&
+      matchedTask.verificationMethod !== 'self_reported' &&
+      matchedTask.category !== 'profile'
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Direct toggle rejected: complete the required activity submission or assessment first.',
+        },
+        { status: 403 }
+      );
+    }
+
     const dynamicResult = toggleRoadmapTask(userId, taskId);
     if (!dynamicResult.success) {
       return NextResponse.json({ success: false, error: 'Roadmap task not found.' }, { status: 404 });
