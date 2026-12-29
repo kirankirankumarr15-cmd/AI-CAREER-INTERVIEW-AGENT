@@ -17,6 +17,7 @@ export const dynamic = 'force-dynamic';
 const ReplanSchema = z.object({
   updatedReadiness: z.number().min(0).max(100).default(70),
   weakTopics: z.array(z.string()).default([]),
+  targetRole: z.string().max(100).optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -35,9 +36,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid payload', details: parsed.error.flatten() }, { status: 400 });
     }
 
-    const { updatedReadiness, weakTopics } = parsed.data;
+    const { updatedReadiness, weakTopics, targetRole } = parsed.data;
 
-    const result = replanWeeklySchedule(userId, updatedReadiness, weakTopics);
+    const result = replanWeeklySchedule(userId, updatedReadiness, weakTopics, targetRole);
 
     if (!result.success || !result.plan) {
       return NextResponse.json({ error: 'No active roadmap found to replan.' }, { status: 404 });

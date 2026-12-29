@@ -68,6 +68,14 @@ export function ProblemList({ questions }: ProblemListProps) {
 
   const topics = Array.from(new Set(questions.map((q) => q.subtopic || q.topic))).sort();
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const topicParam = new URLSearchParams(window.location.search).get('topic');
+    if (topicParam && topics.includes(topicParam)) {
+      setFilterTopic(topicParam);
+    }
+  }, [questions.length]);
+
   const filteredQuestions = questions.filter((q) => {
     if (searchQuery.trim()) {
       const needle = searchQuery.trim().toLowerCase();

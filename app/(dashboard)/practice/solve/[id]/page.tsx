@@ -200,6 +200,12 @@ export default function SolvePage() {
     setConsoleTab('result');
 
     try {
+      let roadmapTaskId: string | undefined;
+      try {
+        const rawCtx = sessionStorage.getItem('prism_active_roadmap_task');
+        if (rawCtx) roadmapTaskId = JSON.parse(rawCtx)?.roadmapTaskId;
+      } catch {}
+
       const res = await fetch('/api/practice/arena/submit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -211,6 +217,7 @@ export default function SolvePage() {
           language,
           code,
           timeTakenSeconds: 180,
+          ...(roadmapTaskId ? { roadmapTaskId } : {}),
         }),
       });
       const data = await res.json();

@@ -90,6 +90,19 @@ export function TopBar({ onMobileMenuToggle }: TopBarProps) {
   const markRead = (id: string) => setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
 
   useEffect(() => {
+    setNotifications((prev) =>
+      prev.map((n) =>
+        n.id === 'n-1'
+          ? {
+              ...n,
+              message: `Start a ${profile.targetRole} mock interview to boost your readiness score.`,
+            }
+          : n
+      )
+    );
+  }, [profile.targetRole]);
+
+  useEffect(() => {
     const handler = (e: MouseEvent) => {
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
         setShowNotifications(false);

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, Suspense } from 'react';
 import { usePathname } from 'next/navigation';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { TopBar } from '@/components/layout/TopBar';
@@ -9,6 +9,7 @@ import { GlobalShortcuts } from '@/components/common/GlobalShortcuts';
 import { StudentHeartbeat } from '@/components/layout/StudentHeartbeat';
 import { DatabaseStatusBanner } from '@/components/ui/DatabaseStatusBanner';
 import { PageTransition } from '@/components/ui/PageTransition';
+import { RoadmapTaskBanner } from '@/components/roadmap/RoadmapTaskBanner';
 import { useProfileStore } from '@/store/useProfileStore';
 import { useProgressStore } from '@/store/useProgressStore';
 
@@ -43,6 +44,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         <DatabaseStatusBanner />
         <TopBar onMobileMenuToggle={() => setMobileOpen((prev) => !prev)} />
         <main className="flex-1 p-4 sm:p-6 md:p-8 max-w-[1400px] w-full mx-auto">
+          <Suspense fallback={null}>
+            <RoadmapTaskBanner />
+          </Suspense>
           <PageTransition key={pathname}>
             {children}
           </PageTransition>

@@ -8,6 +8,7 @@ import {
   getStudyPlanWithProgress,
   recordArenaSubmission,
 } from '@/lib/practice/practiceStoreServer';
+import { recordTaskExerciseProgress } from '@/lib/roadmap/dynamic-roadmap';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,6 +20,7 @@ const ArenaSubmitSchema = z.object({
   language: z.string().max(30).optional(),
   code: z.string().max(25000).optional(),
   timeTakenSeconds: z.number().min(0).max(86400).optional(),
+  roadmapTaskId: z.string().max(150).optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -79,6 +81,16 @@ export async function POST(req: NextRequest) {
     });
 
     const studyPlanState = getStudyPlanWithProgress(effectiveCategory, user.id);
+
+    if (parsed.data.roadmapTaskId) {
+      recordTaskExerciseProgress(user.id, parsed.data.roadmapTaskId, {
+        exerciseId: question.id,
+        score,
+        passed: parsed.data.passed,
+        attemptId: `${question.id}-${Date.now()}`,
+        passingThreshold: 50,
+      });
+    }
 
     // Best-effort Supabase sync
     try {

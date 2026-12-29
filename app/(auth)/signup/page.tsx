@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { User, Mail, Lock, GraduationCap, Loader2, RefreshCw, KeyRound, CheckCircle2 } from 'lucide-react';
 import Link from 'next/link';
+import { AuthShell } from '@/components/auth/AuthShell';
 import { createClient } from '@/utils/supabase/client';
 import { registerUser } from '@/lib/auth/userStore';
 import { useProfileStore } from '@/store/useProfileStore';
@@ -221,19 +222,27 @@ export default function StudentSignUpPage() {
   };
 
   return (
-    <div className="min-h-screen relative flex items-center justify-center p-4 py-12 font-sans bg-[#F8FAFC] overflow-y-auto">
+    <AuthShell>
       {/* Main Form Card */}
-      <div className="relative z-10 w-full max-w-[440px] bg-white rounded-3xl p-6 sm:p-8 shadow-xl border border-slate-200 animate-fade-in-up my-8">
+      <div className="bg-white rounded-3xl p-6 sm:p-8 shadow-xl border border-slate-200 space-y-6 animate-fade-in-up">
         {/* Header Section */}
-        <div className="flex flex-col items-center mb-6">
-          <div className="h-12 w-12 rounded-[14px] bg-blue-50 flex items-center justify-center mb-4 shadow-sm border border-blue-100">
-            <GraduationCap className="h-6 w-6 text-blue-600" />
+        <div className="flex flex-col items-center text-center">
+          <p className="text-[17px] font-black text-slate-900 tracking-tight">
+            PESITM Shivamogga
+          </p>
+          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-[0.18em] mt-0.5">
+            PRISM PLACEMENT INTELLIGENCE
+          </p>
+          <div className="h-11 w-11 rounded-[14px] bg-[#5B3CF5]/10 flex items-center justify-center mt-4 mb-3 shadow-sm border border-[#5B3CF5]/20">
+            <GraduationCap className="h-5 w-5 text-[#5B3CF5]" />
           </div>
           <h1 className="text-xl font-extrabold text-slate-900 tracking-tight">
             {role === 'faculty' ? 'Faculty / TPO Sign Up' : 'Student Sign Up'}
           </h1>
-          <p className="text-[13px] font-medium text-slate-500 mt-1">
-            {role === 'faculty' ? 'Create your placement cell & faculty account' : 'Create your academic account'}
+          <p className="text-[12px] font-medium text-slate-500 mt-1">
+            {role === 'faculty'
+              ? 'Create your placement cell & faculty account.'
+              : 'Create your student account to begin your career preparation.'}
           </p>
         </div>
 
@@ -322,18 +331,18 @@ export default function StudentSignUpPage() {
             </div>
 
             {/* Submit Button */}
-            <div className="pt-4">
+            <div className="pt-2">
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[14px] font-bold shadow-md shadow-blue-600/20 transition-all active:scale-95 flex items-center justify-center disabled:opacity-70 cursor-pointer"
+                className="w-full py-3.5 rounded-xl bg-[#5B3CF5] hover:bg-[#4B2CE0] text-white text-[14px] font-bold shadow-md shadow-[#5B3CF5]/25 transition-all active:scale-95 flex items-center justify-center disabled:opacity-70 cursor-pointer"
               >
                 {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : 'Create Account'}
               </button>
             </div>
 
             <div className="text-center mt-4">
-              <Link href="/login" className="text-[12px] font-bold text-slate-500 hover:text-blue-600 transition-colors">
+              <Link href="/login" className="text-[12px] font-bold text-slate-500 hover:text-[#5B3CF5] transition-colors">
                 Already have an account? Log In
               </Link>
             </div>
@@ -385,7 +394,7 @@ export default function StudentSignUpPage() {
               <button
                 type="submit"
                 disabled={loading || otp.length < 6}
-                className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[14px] font-bold shadow-md shadow-blue-600/20 transition-all active:scale-95 flex items-center justify-center disabled:opacity-50 cursor-pointer"
+                className="w-full py-3.5 rounded-xl bg-[#5B3CF5] hover:bg-[#4B2CE0] text-white text-[14px] font-bold shadow-md shadow-[#5B3CF5]/25 transition-all active:scale-95 flex items-center justify-center disabled:opacity-50 cursor-pointer"
               >
                 {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : 'Verify & Continue'}
               </button>
@@ -416,6 +425,6 @@ export default function StudentSignUpPage() {
           </form>
         )}
       </div>
-    </div>
+    </AuthShell>
   );
 }

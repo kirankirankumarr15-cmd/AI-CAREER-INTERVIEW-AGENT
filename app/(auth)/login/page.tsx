@@ -431,28 +431,6 @@ export default function LoginPage() {
                 `Sign In as ${activeTab === 'HOD' ? staffRole.toUpperCase() : 'Student'}`
               )}
             </motion.button>
-
-            {activeTab === 'STUDENT' && (
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!facultyConsent) {
-                    setErrorMsg('Please accept the faculty visibility consent to continue.');
-                    return;
-                  }
-                  setLoading(true);
-                  await supabase.auth.signInWithOAuth({
-                    provider: 'google',
-                    options: {
-                      redirectTo: `${window.location.origin}/auth/callback`,
-                    },
-                  });
-                }}
-                className="w-full py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-2 transition-colors"
-              >
-                <span>Continue with Google (Gmail)</span>
-              </button>
-            )}
           </form>
 
           {/* Footer Signup Link */}

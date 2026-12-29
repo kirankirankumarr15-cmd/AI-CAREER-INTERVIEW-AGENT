@@ -547,7 +547,20 @@ export interface RoadmapTaskItem {
   priority: 'high' | 'medium' | 'low';
   dayOfWeek: number; // 1-7
   isCompleted: boolean;
+  status?: 'pending' | 'in_progress' | 'completed' | 'needs_revision' | 'skipped';
+  topic?: string;
+  subtopic?: string;
+  difficulty?: 'Easy' | 'Medium' | 'Hard';
+  requiredCount?: number;
+  completedCount?: number;
+  completedExerciseIds?: string[];
+  progressPercent?: number;
+  verificationMethod?: 'auto_submission' | 'auto_assessment' | 'auto_interview' | 'auto_gd' | 'self_reported';
+  startedAt?: string;
   completedAt?: string;
+  resultScore?: number;
+  attemptId?: string;
+  skipReason?: string;
   resources: Array<{ title: string; url?: string; type: string }>;
   sourceModule?: string;
 }

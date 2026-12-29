@@ -229,7 +229,10 @@ export default function ForgotPasswordPage() {
   const stepIndex = ['email', 'otp', 'newPassword', 'success'].indexOf(step);
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4 lg:p-8 select-none relative overflow-hidden">
+    <div
+      className="min-h-screen bg-[#070B18] bg-cover bg-center bg-no-repeat text-slate-100 flex items-center justify-center p-4 lg:p-8 select-none relative overflow-y-auto"
+      style={{ backgroundImage: "url('/images/login-bg.jpg')" }}
+    >
       <div className="absolute top-0 left-1/3 w-[600px] h-[600px] bg-blue-600/10 rounded-full blur-[120px] pointer-events-none" />
       <div className="absolute bottom-0 right-1/3 w-[600px] h-[600px] bg-cyan-600/10 rounded-full blur-[120px] pointer-events-none" />
 

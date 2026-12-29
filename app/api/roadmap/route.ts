@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/utils/supabase/server';
+import { getAuthenticatedUser } from '@/lib/auth/serverAuth';
 import { getActiveRoadmapForUser, getCachedRoleRequirements } from '@/lib/roadmap/db';
 import { analyzeSkillGaps } from '@/lib/roadmap/skillGap';
 import { getDbClient } from '@/lib/auth/userService';
@@ -10,21 +10,19 @@ export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
+    const user = await getAuthenticatedUser();
     const userId = user?.id || (process.env.NODE_ENV !== 'production' ? 'dev_student_user' : 'd2760b39-2de1-4803-946b-f1f659063887');
     const { searchParams } = new URL(req.url);
     const roadmapId = searchParams.get('roadmapId') || undefined;
+    const requestedRole = searchParams.get('role')?.trim();
+    const targetRole = requestedRole || 'Full Stack Developer';
 
-    // 1. Get or generate Dynamic 12-Week Roadmap
-    let dynamic12WeekPlan = getActiveRoadmap(userId);
+    // 1. Get or generate Dynamic 12-Week Roadmap for the exact requested role
+    let dynamic12WeekPlan = getActiveRoadmap(userId, targetRole);
     if (!dynamic12WeekPlan) {
       dynamic12WeekPlan = generateDynamic12WeekPlan({
         userId,
-        targetRole: 'Full Stack Developer',
+        targetRole,
         targetCompany: 'Top Tier Placement Drive',
       });
     }

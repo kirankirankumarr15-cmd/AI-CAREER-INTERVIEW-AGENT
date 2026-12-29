@@ -1,7 +1,8 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   Route,
   Sparkles,
@@ -20,42 +21,59 @@ import {
   AlertTriangle,
   Flame,
   Award,
+  Loader2,
 } from 'lucide-react';
 import { DynamicRoadmapPlan, RoadmapTaskItem, RoadmapWeekItem } from '@/types';
 import { useProgressStore } from '@/store/useProgressStore';
 import { useProfileStore } from '@/store/useProfileStore';
+import { resolveRoadmapActivity } from '@/lib/roadmap/activityRouter';
 
 export default function DynamicRoadmapPage() {
+  const router = useRouter();
   const { profile } = useProfileStore();
   const { toggleMissionTask } = useProgressStore();
 
   const [plan, setPlan] = useState<DynamicRoadmapPlan | null>(null);
   const [loading, setLoading] = useState(true);
+  const [switchingRole, setSwitchingRole] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [expandedWeeks, setExpandedWeeks] = useState<Record<number, boolean>>({ 1: true, 2: true });
   const [isReplanning, setIsReplanning] = useState(false);
   const [replanToast, setReplanToast] = useState<string | null>(null);
+  const [launchingTaskId, setLaunchingTaskId] = useState<string | null>(null);
+  const [launchError, setLaunchError] = useState<{ task: RoadmapTaskItem; weekNumber: number; message: string } | null>(null);
+  const requestSeqRef = useRef(0);
+  const activeRole = profile?.targetRole || 'Full Stack Developer';
 
-  // Fetch dynamic roadmap
-  const fetchRoadmap = async () => {
-    setLoading(true);
+  // Fetch dynamic roadmap for the active target role (cancels stale requests on rapid switching)
+  const fetchRoadmap = useCallback(async (roleToLoad: string, signal?: AbortSignal) => {
+    const seq = ++requestSeqRef.current;
+    setSwitchingRole(true);
+    setLoadError(null);
     try {
-      const res = await fetch('/api/roadmap');
-      if (res.ok) {
-        const data = await res.json();
-        if (data.dynamicPlan) {
-          setPlan(data.dynamicPlan);
-        }
+      const res = await fetch(`/api/roadmap?role=${encodeURIComponent(roleToLoad)}`, { signal });
+      if (!res.ok) throw new Error('Could not load role-specific roadmap.');
+      const data = await res.json();
+      if (seq !== requestSeqRef.current) return;
+      if (data.dynamicPlan) {
+        setPlan(data.dynamicPlan);
       }
-    } catch {
-      // Handled
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError' || seq !== requestSeqRef.current) return;
+      setLoadError(err instanceof Error ? err.message : 'Failed to load roadmap.');
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+        setSwitchingRole(false);
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchRoadmap();
-  }, []);
+    const ctrl = new AbortController();
+    fetchRoadmap(activeRole, ctrl.signal);
+    return () => ctrl.abort();
+  }, [activeRole, fetchRoadmap]);
 
   // Toggle Task Completion
   const handleToggleTask = async (task: RoadmapTaskItem) => {
@@ -96,6 +114,56 @@ export default function DynamicRoadmapPage() {
     setExpandedWeeks((prev) => ({ ...prev, [weekNum]: !prev[weekNum] }));
   };
 
+  // Launch Activity with state tracking + parameterized destination routing
+  const handleLaunchActivity = async (task: RoadmapTaskItem, weekNumber: number) => {
+    if (launchingTaskId) return;
+    setLaunchingTaskId(task.id);
+    setLaunchError(null);
+
+    try {
+      const resolved = resolveRoadmapActivity(task, weekNumber, plan?.targetRole || profile?.targetRole);
+
+      const res = await fetch('/api/roadmap/task', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ taskId: task.id, action: 'start' }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Could not start roadmap activity.');
+      }
+
+      if (plan) {
+        setPlan({
+          ...plan,
+          weeks: plan.weeks.map((w) =>
+            w.weekNumber === weekNumber
+              ? {
+                  ...w,
+                  status: w.status === 'pending' ? 'in_progress' : w.status,
+                  tasks: w.tasks.map((t) =>
+                    t.id === task.id && !t.isCompleted
+                      ? { ...t, status: 'in_progress', startedAt: t.startedAt || new Date().toISOString() }
+                      : t
+                  ),
+                }
+              : w
+          ),
+        });
+      }
+
+      router.push(resolved.fullUrl);
+    } catch (err) {
+      setLaunchError({
+        task,
+        weekNumber,
+        message: err instanceof Error ? err.message : 'Failed to open activity. Please retry.',
+      });
+      setLaunchingTaskId(null);
+    }
+  };
+
   // Run Weekly Re-Plan
   const handleReplan = async () => {
     setIsReplanning(true);
@@ -106,7 +174,8 @@ export default function DynamicRoadmapPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           updatedReadiness: plan?.currentReadiness || 72,
-          weakTopics: ['Time & Work', 'DBMS Indexing', 'Graph Traversal'],
+          weakTopics: plan?.weeks[0]?.tasks[0]?.topic ? [plan.weeks[0].tasks[0].topic] : [],
+          targetRole: plan?.targetRole || activeRole,
         }),
       });
 
@@ -182,6 +251,54 @@ export default function DynamicRoadmapPage() {
           </div>
           <button onClick={() => setReplanToast(null)} className="text-blue-700 hover:underline">
             Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Launch Error Banner */}
+      {launchError && (
+        <div role="alert" className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-between gap-3 text-xs font-bold text-rose-900">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0" />
+            <span>{launchError.message}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleLaunchActivity(launchError.task, launchError.weekNumber)}
+              className="px-2.5 py-1 rounded-lg bg-rose-600 text-white hover:bg-rose-700"
+            >
+              Retry
+            </button>
+            <button type="button" onClick={() => setLaunchError(null)} className="text-rose-700 hover:underline">
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Role Switching Loading State (prevents stale domain content from showing under new role) */}
+      {switchingRole && (
+        <div className="p-6 rounded-2xl bg-blue-50/70 border border-blue-200 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <Loader2 className="h-5 w-5 text-blue-600 animate-spin shrink-0" />
+            <div>
+              <p className="text-sm font-bold text-slate-900">Preparing your {activeRole} roadmap...</p>
+              <p className="text-xs text-slate-500">Synchronizing 12-week milestones, daily missions, and saved domain progress.</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {loadError && (
+        <div role="alert" className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-between gap-3 text-xs font-bold text-rose-900">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => fetchRoadmap(activeRole)}
+            className="px-2.5 py-1 rounded-lg bg-rose-600 text-white hover:bg-rose-700"
+          >
+            Retry
           </button>
         </div>
       )}
@@ -334,17 +451,28 @@ export default function DynamicRoadmapPage() {
                       >
                         <div className="flex items-center gap-3">
                           <button
-                            onClick={() => handleToggleTask(task)}
-                            className="shrink-0 text-slate-400 hover:text-blue-600 transition-colors"
+                            type="button"
+                            disabled={task.verificationMethod !== 'self_reported' && task.category !== 'profile'}
+                            title={
+                              task.verificationMethod === 'self_reported' || task.category === 'profile'
+                                ? 'Toggle self-reported completion'
+                                : 'Completed automatically after verified activity submission'
+                            }
+                            onClick={() => {
+                              if (task.verificationMethod === 'self_reported' || task.category === 'profile') {
+                                handleToggleTask(task);
+                              }
+                            }}
+                            className="shrink-0 text-slate-400 hover:text-blue-600 transition-colors disabled:cursor-default disabled:hover:text-slate-400"
                           >
                             {task.isCompleted ? (
-                              <CheckCircle2 className="h-4 w-4 text-blue-600" />
+                              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
                             ) : (
                               <Circle className="h-4 w-4 text-slate-300" />
                             )}
                           </button>
                           <div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span
                                 className={`text-[10px] font-extrabold uppercase px-1.5 py-0.5 rounded ${
                                   task.priority === 'high'
@@ -357,6 +485,32 @@ export default function DynamicRoadmapPage() {
                               <span className="text-[10px] font-bold text-slate-400 uppercase">
                                 {task.category}
                               </span>
+                              <span
+                                className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
+                                  task.isCompleted || task.status === 'completed'
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : task.status === 'needs_revision'
+                                    ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                    : task.status === 'in_progress'
+                                    ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                                    : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                {task.isCompleted || task.status === 'completed'
+                                  ? 'Completed'
+                                  : task.status === 'needs_revision'
+                                  ? 'Needs Revision'
+                                  : task.status === 'in_progress'
+                                  ? 'In Progress'
+                                  : task.status === 'skipped'
+                                  ? 'Skipped'
+                                  : 'Not Started'}
+                              </span>
+                              {(task.requiredCount || 0) > 1 && (
+                                <span className="text-[10px] font-bold text-slate-500">
+                                  {task.completedCount || 0}/{task.requiredCount} • {task.progressPercent || 0}%
+                                </span>
+                              )}
                             </div>
                             <p
                               className={`text-xs font-bold mt-1 ${
@@ -375,14 +529,44 @@ export default function DynamicRoadmapPage() {
                           <span className="text-[11px] font-bold text-slate-400 hidden sm:inline">
                             {task.estimatedMinutes} min
                           </span>
-                          {task.resources && task.resources.length > 0 && task.resources[0].url && (
-                            <Link
-                              href={task.resources[0].url}
-                              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700 text-[11px] font-bold transition-colors"
-                            >
-                              Launch Activity →
-                            </Link>
-                          )}
+                          <button
+                            type="button"
+                            disabled={launchingTaskId === task.id}
+                            onClick={() => handleLaunchActivity(task, week.weekNumber)}
+                            aria-label={`${
+                              task.isCompleted
+                                ? 'Review Results'
+                                : task.status === 'needs_revision'
+                                ? 'Retry Assessment'
+                                : task.status === 'in_progress'
+                                ? 'Continue Activity'
+                                : 'Launch Activity'
+                            } for ${task.title}`}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors inline-flex items-center gap-1.5 disabled:opacity-60 ${
+                              task.isCompleted
+                                ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
+                                : task.status === 'needs_revision'
+                                ? 'bg-amber-500 hover:bg-amber-600 text-white'
+                                : task.status === 'in_progress'
+                                ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                                : 'bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700'
+                            }`}
+                          >
+                            {launchingTaskId === task.id ? (
+                              <>
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                                Opening Activity...
+                              </>
+                            ) : task.isCompleted ? (
+                              'Review Results →'
+                            ) : task.status === 'needs_revision' ? (
+                              'Retry Assessment →'
+                            ) : task.status === 'in_progress' ? (
+                              'Continue Activity →'
+                            ) : (
+                              'Launch Activity →'
+                            )}
+                          </button>
                         </div>
                       </div>
                     ))}
