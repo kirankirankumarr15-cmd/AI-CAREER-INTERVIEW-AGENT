@@ -336,7 +336,9 @@ Return ONLY a valid JSON object matching this schema:
   const completeness = clampScore(24 + conceptCoverage * 55 + answerDepth * 13 + Number(hasStructure) * 8);
   const explanationQuality = clampScore(38 + Number(hasStructure) * 24 + Number(hasReasoning) * 19 + Number(hasApplication) * 10 + answerDepth * 9);
   const practicalApplication = clampScore(34 + Number(hasApplication) * 40 + Number(hasMeasurement) * 16 + Number(hasReasoning) * 10);
-  const relevance = clampScore(25 + relevanceCoverage * 75 + (expectedConcepts.length ? 8 : 0));
+  const relevance = relevanceCoverage < 0.25 && identifiedConcepts.length === 0
+    ? clampScore(relevanceCoverage * 100)
+    : clampScore(25 + relevanceCoverage * 75 + (expectedConcepts.length ? 8 : 0));
   const communicationClarity = clampScore(45 + Number(wordCount >= 12) * 15 + Number(hasStructure) * 15 + Number(hasReasoning) * 15 - (lower.match(/\b(um|uh|like|basically)\b/g)?.length || 0) * 4);
   const answerStructure = clampScore(34 + Number(hasStructure) * 45 + answerDepth * 21);
   const problemSolving = clampScore(practicalApplication * 0.55 + explanationQuality * 0.3 + conceptualUnderstanding * 0.15);

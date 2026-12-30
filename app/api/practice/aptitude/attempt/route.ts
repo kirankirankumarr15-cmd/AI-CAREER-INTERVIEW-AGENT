@@ -18,7 +18,7 @@ const AttemptSchema = z.object({
   answers: z.array(z.object({
     questionId:      z.string().uuid(),
     selectedOption:  z.string().nullable(),
-    isCorrect:       z.boolean(),
+    isCorrect:       z.boolean().optional(),
     timeTakenSecs:   z.number().int().min(0),
     isMarkedReview:  z.boolean().default(false),
   })),
@@ -37,12 +37,41 @@ export async function POST(req: Request) {
 
   const { attemptType, category, topic, negativeMarking, timeTakenSecs, answers } = parsed.data;
 
-  const totalQuestions = answers.length;
-  const correctCount   = answers.filter((a) => a.isCorrect).length;
-  const wrongCount     = answers.filter((a) => !a.isCorrect && a.selectedOption !== null).length;
+  // Authoritative server-side answer verification against aptitude_questions (never trust client isCorrect)
+  const qIds = Array.from(new Set(answers.map((a) => a.questionId)));
+  const questionMap = new Map<string, { correct_option: string; topic: string; explanation?: string }>();
+  if (qIds.length > 0) {
+    const { data: dbQs } = await supabase
+      .from('aptitude_questions')
+      .select('id, correct_option, topic, explanation')
+      .in('id', qIds);
+    for (const row of (dbQs ?? []) as Array<{ id: string; correct_option: string; topic: string; explanation?: string }>) {
+      questionMap.set(row.id, row);
+    }
+  }
 
-  // Score with optional negative marking (−0.25 per wrong)
-  const rawScore     = correctCount - (negativeMarking ? wrongCount * 0.25 : 0);
+  const gradedAnswers = answers.map((a) => {
+    const dbQ = questionMap.get(a.questionId);
+    const hasSelected = a.selectedOption !== null && a.selectedOption.trim().length > 0;
+    const serverIsCorrect = dbQ
+      ? hasSelected && a.selectedOption!.trim().toUpperCase() === String(dbQ.correct_option || '').trim().toUpperCase()
+      : false;
+    return {
+      ...a,
+      isCorrect: serverIsCorrect,
+      hasSelected,
+      topic: dbQ?.topic || topic || 'Aptitude',
+      correctOption: dbQ?.correct_option || null,
+      explanation: dbQ?.explanation || null,
+    };
+  });
+
+  const totalQuestions = gradedAnswers.length;
+  const correctCount   = gradedAnswers.filter((a) => a.isCorrect).length;
+  const wrongCount     = gradedAnswers.filter((a) => !a.isCorrect && a.hasSelected).length;
+
+  // Score with optional negative marking (−0.25 per wrong), floored at 0
+  const rawScore     = Math.max(0, correctCount - (negativeMarking ? wrongCount * 0.25 : 0));
   const scorePercent = totalQuestions > 0
     ? Math.round((rawScore / totalQuestions) * 100 * 100) / 100
     : 0;
@@ -71,8 +100,8 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Failed to save attempt' }, { status: 500 });
   }
 
-  // Save individual answers
-  const answerRows = answers.map((a) => ({
+  // Save individual answers using server-verified correctness
+  const answerRows = gradedAnswers.map((a) => ({
     attempt_id:      attempt.id,
     user_id:         user.id,
     question_id:     a.questionId,
@@ -84,27 +113,17 @@ export async function POST(req: Request) {
 
   await supabase.from('aptitude_answers').insert(answerRows);
 
-  // Find weak topics: questions answered incorrectly → group by topic
-  const incorrectIds = answers
+  // Find weak topics from server-verified incorrect/unanswered questions
+  const topicCounts: Record<string, number> = {};
+  gradedAnswers
     .filter((a) => !a.isCorrect)
-    .map((a) => a.questionId);
-
-  let weakTopics: string[] = [];
-  if (incorrectIds.length > 0) {
-    const { data: wrongQs } = await supabase
-      .from('aptitude_questions')
-      .select('topic')
-      .in('id', incorrectIds);
-
-    const topicCounts: Record<string, number> = {};
-    (wrongQs ?? []).forEach((q: { topic: string }) => {
-      topicCounts[q.topic] = (topicCounts[q.topic] ?? 0) + 1;
+    .forEach((a) => {
+      topicCounts[a.topic] = (topicCounts[a.topic] ?? 0) + 1;
     });
-    weakTopics = Object.entries(topicCounts)
-      .sort((a, b) => b[1] - a[1])
-      .map(([topic]) => topic)
-      .slice(0, 5);
-  }
+  const weakTopics: string[] = Object.entries(topicCounts)
+    .sort((a, b) => b[1] - a[1])
+    .map(([t]) => t)
+    .slice(0, 5);
 
   // Push weak topics to learning_roadmaps
   for (const wt of weakTopics) {
@@ -155,8 +174,18 @@ export async function POST(req: Request) {
     totalQuestions,
     correctCount,
     wrongCount,
+    unansweredCount: totalQuestions - correctCount - wrongCount,
     scorePercent,
+    accuracyPercent: totalQuestions > 0 ? Math.round((correctCount / totalQuestions) * 100) : 0,
     weakTopics,
     timeTakenSecs,
+    questionReview: gradedAnswers.map((a) => ({
+      questionId: a.questionId,
+      selectedOption: a.selectedOption,
+      correctOption: a.correctOption,
+      isCorrect: a.isCorrect,
+      explanation: a.explanation,
+      topic: a.topic,
+    })),
   });
 }

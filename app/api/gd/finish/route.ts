@@ -1,177 +1,152 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createClient } from '@/utils/supabase/server';
-import { generatePrismJSON } from '@/lib/ai/claude';
-import { GDEvaluation, GDTurn } from '@/types';
+import { getAuthenticatedUser } from '@/lib/auth/serverAuth';
+import { getSqliteDb } from '@/lib/db/nodeDb';
+import { evaluateGroupDiscussionSubmission } from '@/lib/evaluation/centralEngine';
 
 const FinishGDSchema = z.object({
-  sessionId: z.string(),
-  topic: z.string(),
-  turns: z.array(z.object({
-    speakerName: z.string(),
-    speakerRole: z.enum(['moderator', 'human', 'bot']),
-    content: z.string(),
-    turnIndex: z.number(),
-    inputMethod: z.enum(['voice', 'text', 'system']).optional(),
-  })),
-  studentName: z.string().default('Student'),
+  sessionId: z.string().min(1).max(200),
+  topic: z.string().min(1).max(400),
+  turns: z.array(
+    z.object({
+      speakerName: z.string().max(120),
+      speakerRole: z.enum(['moderator', 'human', 'bot']),
+      content: z.string().max(5000),
+      turnIndex: z.number().int().min(0),
+      inputMethod: z.enum(['voice', 'text', 'system']).optional(),
+    })
+  ),
+  studentName: z.string().max(120).default('Student'),
+  forceReevaluate: z.boolean().optional().default(false),
 });
+
+function ensureGdEvalTable() {
+  const db = getSqliteDb();
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS gd_evaluation_records (
+      session_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      topic TEXT NOT NULL,
+      overall_score INTEGER NOT NULL DEFAULT 0,
+      evaluation_status TEXT NOT NULL DEFAULT 'EVALUATED',
+      evaluation_json TEXT NOT NULL,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (session_id, user_id)
+    );
+  `);
+  return db;
+}
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
+    const body = await req.json().catch(() => null);
     const parsed = FinishGDSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json({ error: 'Invalid payload', details: parsed.error.flatten() }, { status: 400 });
     }
 
-    const { sessionId, topic, turns, studentName } = parsed.data;
+    const { sessionId, topic, turns, studentName, forceReevaluate } = parsed.data;
 
     const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
+    const { data: { user: sbUser } } = await supabase.auth.getUser();
+    const authUser = sbUser
+      ? { id: sbUser.id, email: sbUser.email }
+      : await getAuthenticatedUser();
 
-    // Filter student turns
-    const studentTurns = turns.filter((t) => t.speakerRole === 'human');
-    const completeTranscript = turns
-      .map((t) => `${t.speakerName} (${t.speakerRole}): "${t.content}"`)
-      .join('\n\n');
-
-    const evalPrompt = `
-You are the PRISM Placement Assessment Lead evaluating a candidate (${studentName}) in an engineering campus placement Group Discussion.
-Topic: "${topic}"
-
-FULL DISCUSSION TRANSCRIPT:
-${completeTranscript || 'No turns recorded.'}
-
-EVALUATION RUBRIC:
-Evaluate ${studentName} across the 4 PRISM GD pillars (0-100 each).
-Do NOT judge accent, gender, regional inflection, or native language cadence. Evaluate SOLELY on:
-1. "contentScore" (0-100): Depth of substance, factual grounding, relevant examples, constructive additions.
-2. "clarityScore" (0-100): Articulation, structured delivery, concise phrasing without rambling.
-3. "initiativeScore" (0-100): Taking the floor, introducing fresh angles, steering direction constructively.
-4. "listeningScore" (0-100): Referencing and building on peer points ("As peer participants mentioned..."), synthesizing, not interrupting.
-
-Also produce:
-- evidenceQuotes: quotes from the transcript illustrating your scores.
-- strengths: top 3 demonstrated competencies.
-- improvementTips: top 3 actionable placement tips.
-- modelContributions: 2 example arguments (${studentName} could have used to elevate the discussion).
-
-Return ONLY valid JSON matching this schema:
-{
-  "contentScore": 75,
-  "clarityScore": 80,
-  "initiativeScore": 72,
-  "listeningScore": 78,
-  "overallScore": 76,
-  "evidenceQuotes": [
-    {
-      "metric": "Content",
-      "quote": "Candidate argued for phased adoption rather than binary choice.",
-      "analysis": "Solid pragmatic compromise grounded in engineering realities."
-    },
-    {
-      "metric": "Listening",
-      "quote": "Candidate acknowledged a peer participant's point on data privacy before answering.",
-      "analysis": "Demonstrated active listening and peer integration."
-    }
-  ],
-  "strengths": [
-    "Pragmatic problem framing",
-    "Active peer synthesis",
-    "Concise verbal structure"
-  ],
-  "improvementTips": [
-    "Bring in quantitative industry data or case studies to strengthen assertions.",
-    "Intervene earlier in the discussion to establish opening momentum."
-  ],
-  "modelContributions": [
-    {
-      "phase": "Opening / Intermediate",
-      "suggestedArgument": "While automation expedites candidate filtering, relying solely on keyword heuristics overlooks non-traditional projects. A balanced rubric combines automated linting with human-in-the-loop review."
-    }
-  ]
-}
-`;
-
-    const fallbackEvaluation: GDEvaluation = {
-      contentScore: studentTurns.length > 0 ? 72 : 45,
-      clarityScore: studentTurns.length > 0 ? 75 : 50,
-      initiativeScore: studentTurns.length > 0 ? 70 : 40,
-      listeningScore: studentTurns.length > 0 ? 74 : 50,
-      overallScore: studentTurns.length > 0 ? 73 : 46,
-      evidenceQuotes: studentTurns.slice(0, 2).map((st) => ({
-        metric: 'Participation',
-        quote: st.content.slice(0, 80) + '...',
-        analysis: 'Contributed directly to the topic flow.',
-      })),
-      strengths: ['Constructive tone', 'Collaborative delivery', 'Clear articulation'],
-      improvementTips: [
-        'Reference specific case studies or industry metrics to bolster arguments.',
-        'Actively invite silent peers into the discussion to demonstrate leadership.',
-      ],
-      modelContributions: [
-        {
-          phase: 'Middle Discussion',
-          suggestedArgument: 'To bridge efficiency and fairness, organizations must audit screening datasets for demographic bias every quarter.',
-        },
-      ],
-    };
-
-    let evaluation = fallbackEvaluation;
-
-    try {
-      const gen = await generatePrismJSON<GDEvaluation>({
-        systemPrompt: 'You are the PRISM Group Discussion Assessment Evaluator.',
-        userPrompt: evalPrompt,
-      });
-
-      if (gen && typeof gen.overallScore === 'number') {
-        evaluation = gen;
-      }
-    } catch (err) {
-      console.warn('[GD Finish API] Evaluation AI fallback used:', err);
+    if (!authUser) {
+      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
     }
 
-    // Persist to Supabase if authenticated
-    if (user) {
-      await supabase
-        .from('gd_sessions')
-        .update({
-          status: 'completed',
-          content_score: evaluation.contentScore,
-          clarity_score: evaluation.clarityScore,
-          initiative_score: evaluation.initiativeScore,
-          listening_score: evaluation.listeningScore,
-          overall_score: evaluation.overallScore,
-          completed_at: new Date().toISOString(),
-        })
-        .eq('id', sessionId);
-
-      await supabase.from('gd_evaluations').upsert({
-        session_id: sessionId,
-        user_id: user.id,
-        content_score: evaluation.contentScore,
-        clarity_score: evaluation.clarityScore,
-        initiative_score: evaluation.initiativeScore,
-        listening_score: evaluation.listeningScore,
-        overall_score: evaluation.overallScore,
-        evidence_quotes: evaluation.evidenceQuotes,
-        strengths: evaluation.strengths,
-        improvement_tips: evaluation.improvementTips,
-        model_contributions: evaluation.modelContributions,
-      });
+    // Idempotent check: reuse verified cached evaluation if this session was already completed by this user
+    if (!forceReevaluate) {
+      try {
+        const db = ensureGdEvalTable();
+        const existing = db
+          .prepare('SELECT evaluation_json FROM gd_evaluation_records WHERE session_id = ? AND user_id = ?')
+          .get(sessionId, authUser.id) as { evaluation_json?: string } | undefined;
+        if (existing?.evaluation_json) {
+          return NextResponse.json({
+            evaluation: JSON.parse(existing.evaluation_json),
+            cached: true,
+          });
+        }
+      } catch {}
     }
 
-    return NextResponse.json({
-      evaluation,
+    // Evaluate strictly human turns with 6-category 100-mark GD rubric (0 marks if 0 student contributions)
+    const evaluation = await evaluateGroupDiscussionSubmission({
       sessionId,
-      totalTurns: turns.length,
-      studentTurnCount: studentTurns.length,
+      topic,
+      studentName,
+      turns,
     });
+
+    const isCompleted = evaluation.evaluationStatus === 'EVALUATED';
+
+    // Persist locally in SQLite with composite (session_id, user_id) key
+    try {
+      const db = ensureGdEvalTable();
+      db.prepare(
+        `INSERT INTO gd_evaluation_records (session_id, user_id, topic, overall_score, evaluation_status, evaluation_json)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(session_id, user_id) DO UPDATE SET
+           overall_score = excluded.overall_score,
+           evaluation_status = excluded.evaluation_status,
+           evaluation_json = excluded.evaluation_json`
+      ).run(
+        sessionId,
+        authUser.id,
+        topic,
+        evaluation.overallScore,
+        evaluation.evaluationStatus,
+        JSON.stringify(evaluation)
+      );
+    } catch (dbErr) {
+      console.warn('[GD Finish API] SQLite persistence warning:', dbErr);
+    }
+
+    // Persist to Supabase scoped strictly to user_id
+    if (sbUser && isCompleted) {
+      try {
+        await supabase
+          .from('gd_sessions')
+          .update({
+            status: 'completed',
+            content_score: evaluation.contentScore,
+            clarity_score: evaluation.clarityScore,
+            initiative_score: evaluation.initiativeScore,
+            listening_score: evaluation.listeningScore,
+            overall_score: evaluation.overallScore,
+            completed_at: new Date().toISOString(),
+          })
+          .eq('id', sessionId)
+          .eq('user_id', sbUser.id);
+
+        await supabase.from('gd_evaluations').upsert(
+          {
+            session_id: sessionId,
+            user_id: sbUser.id,
+            content_score: evaluation.contentScore,
+            clarity_score: evaluation.clarityScore,
+            initiative_score: evaluation.initiativeScore,
+            listening_score: evaluation.listeningScore,
+            overall_score: evaluation.overallScore,
+            evidence_quotes: evaluation.evidenceQuotes,
+            strengths: evaluation.strengths,
+            improvement_tips: evaluation.improvementTips,
+            model_contributions: evaluation.modelContributions,
+          },
+          { onConflict: 'session_id,user_id' }
+        );
+      } catch (sbErr) {
+        console.warn('[GD Finish API] Supabase sync warning:', sbErr);
+      }
+    }
+
+    return NextResponse.json({ evaluation });
   } catch (err) {
     console.error('[GD Finish API] Fatal error:', err);
-    return NextResponse.json({ error: 'Failed to finalize GD evaluation' }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to finalize Group Discussion evaluation' }, { status: 500 });
   }
 }
-

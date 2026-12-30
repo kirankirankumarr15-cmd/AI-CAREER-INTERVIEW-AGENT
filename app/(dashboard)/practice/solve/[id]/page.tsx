@@ -167,13 +167,14 @@ export default function SolvePage() {
   const handleRunCode = async () => {
     setConsoleTab('result');
     setIsRunning(true);
-    setOutput('Running test cases...');
+    setOutput('Running visible test cases on sandbox...');
 
     try {
       const res = await fetch('/api/code/evaluate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          questionId: question.id,
           code,
           language,
           title: question.title,
@@ -182,10 +183,16 @@ export default function SolvePage() {
         }),
       });
       const data = await res.json();
-      setOutput(data.output || 'Execution completed.');
+      const timingLine = data.executionTimeMs != null
+        ? `\nExecution Time: ${data.executionTimeMs}ms${data.memoryKb ? ` • Memory: ${Math.round(data.memoryKb / 1024)}MB` : ''}`
+        : '';
+      const complexityLine = data.aiAnalysis?.estimatedTimeComplexity
+        ? `\nEstimated Complexity: ${data.aiAnalysis.estimatedTimeComplexity} | Space: ${data.aiAnalysis.estimatedSpaceComplexity}`
+        : '';
+      setOutput(`${data.output || 'Execution completed.'}${timingLine}${complexityLine}`);
 
       if (data.passed) {
-        await recordAttempt(question.id, question.category, question.topic, true, 100, revealedHints, 120, question.points);
+        await recordAttempt(question.id, question.category, question.topic, true, data.score ?? 100, revealedHints, 120, question.points);
       }
     } catch {
       setOutput('Error connecting to execution server.');
@@ -198,6 +205,7 @@ export default function SolvePage() {
     setIsSubmitting(true);
     setSubmitBanner(null);
     setConsoleTab('result');
+    setOutput('Evaluating against visible & hidden test cases...');
 
     try {
       let roadmapTaskId: string | undefined;
@@ -212,8 +220,6 @@ export default function SolvePage() {
         body: JSON.stringify({
           questionId: question.id,
           category: question.category,
-          passed: true,
-          score: 100,
           language,
           code,
           timeTakenSeconds: 180,
@@ -222,18 +228,35 @@ export default function SolvePage() {
       });
       const data = await res.json();
       if (!res.ok) {
+        setOutput(data?.error || 'Evaluation service failed. Code preserved — please retry.');
         setSubmitBanner({
           type: 'error',
-          message: data?.error || 'Could not record submission. Please sign in and retry.',
+          message: data?.error || 'Could not evaluate submission. Please retry.',
         });
         return;
       }
 
-      await recordAttempt(question.id, question.category, question.topic, true, 100, revealedHints, 180, question.points);
-      setOutput((prev) => `${prev ? `${prev}\n\n` : ''}Submission recorded cleanly. Weighted Skill Score: ${data.stats?.skillScore ?? '--'}/100.`);
+      const verifiedPassed = Boolean(data.passed);
+      const verifiedScore = Number(data.score ?? 0);
+      await recordAttempt(question.id, question.category, question.topic, verifiedPassed, verifiedScore, revealedHints, 180, question.points);
+
+      const execInfo = data.execution;
+      const metricsLine = execInfo?.totalTests
+        ? `\nScore: ${verifiedScore}/100 (${execInfo.passedTests}/${execInfo.totalTests} tests passed • Status: ${execInfo.statusDescription})`
+        : `\nScore: ${verifiedScore}/100`;
+      const complexityLine = execInfo?.aiAnalysis?.estimatedTimeComplexity
+        ? `\nEstimated Complexity: Time ${execInfo.aiAnalysis.estimatedTimeComplexity} | Space ${execInfo.aiAnalysis.estimatedSpaceComplexity}`
+        : '';
+      const tipsLine = Array.isArray(execInfo?.aiAnalysis?.suggestions) && execInfo.aiAnalysis.suggestions.length > 0
+        ? `\nSuggestions:\n• ${execInfo.aiAnalysis.suggestions.join('\n• ')}`
+        : '';
+
+      setOutput(`${data.output || ''}${metricsLine}${complexityLine}${tipsLine}`.trim());
       setSubmitBanner({
-        type: 'success',
-        message: `Solved recorded! Category Skill Score: ${data.stats?.skillScore ?? '--'}/100 (${data.stats?.solvedCount ?? 1}/${data.stats?.totalCount ?? 36} solved).`,
+        type: verifiedPassed ? 'success' : 'error',
+        message: verifiedPassed
+          ? `Accepted (${verifiedScore}/100)! Category Skill Score: ${data.stats?.skillScore ?? '--'}/100 (${data.stats?.solvedCount ?? 1}/${data.stats?.totalCount ?? 36} solved).`
+          : `Submission scored ${verifiedScore}/100. Review failed test cases or errors in the console and retry.`,
       });
     } catch {
       setSubmitBanner({

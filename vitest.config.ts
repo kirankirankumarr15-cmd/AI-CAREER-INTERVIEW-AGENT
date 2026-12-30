@@ -15,6 +15,7 @@ export default defineConfig({
     exclude: [
       '**/node_modules/**',
       '**/.next/**',
+      'tests/e2e/**',
       'tests/ats-engine.test.ts',
       'tests/practice-hub.test.ts',
       'tests/practice-oop-e2e.spec.ts',

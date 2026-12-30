@@ -873,114 +873,55 @@ export async function evaluatePackCodingSubmission(params: {
     }
   }
 
-  const targetCases = params.mode === 'submit' ? [...visibleCases, ...hiddenCases] : visibleCases;
+  const targetCases = params.mode === 'submit'
+    ? [
+        ...visibleCases.map((c, i) => ({ id: `v-${i}`, input: c.input, expectedOutput: c.expectedOutput, isHidden: false })),
+        ...hiddenCases.map((c, i) => ({ id: `h-${i}`, input: c.input, expectedOutput: c.expectedOutput, isHidden: true })),
+      ]
+    : visibleCases.map((c, i) => ({ id: `v-${i}`, input: c.input, expectedOutput: c.expectedOutput, isHidden: false }));
 
-  // Never execute user code inside our own server process! Delegate to external JUDGE0_URL if configured.
-  const baseUrl = (process.env.JUDGE0_URL || '').replace(/\/+$/, '');
-  const langId = JUDGE0_LANGUAGE_IDS[params.language.toLowerCase()];
-  let judgeSummary = '';
+  const { executeCodeSubmission } = await import('../../sandbox/judge0.ts');
+  const execResult = await executeCodeSubmission({
+    code: params.code,
+    language: params.language,
+    title: params.questionId,
+    description: prompt,
+    testCases: targetCases,
+    includeAiAnalysis: true,
+  });
 
-  if (baseUrl && langId) {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (baseUrl.includes('rapidapi.com') && process.env.RAPIDAPI_KEY) {
-      headers['x-rapidapi-key'] = process.env.RAPIDAPI_KEY;
-      headers['x-rapidapi-host'] = new URL(baseUrl).hostname;
-    }
-    try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 10000);
-      const res = await fetch(`${baseUrl}/submissions?base64_encoded=false&wait=true`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          source_code: params.code,
-          language_id: langId,
-          stdin: targetCases[0]?.input || '',
-        }),
-        signal: ctrl.signal,
-      });
-      clearTimeout(timer);
-      if (res.ok) {
-        const jr = await res.json();
-        const sid = Number(jr?.status?.id || 0);
-        if (sid > 3) {
-          return {
-            passed: false,
-            score: 0,
-            engine: 'judge0',
-            output: String(jr.compile_output || jr.stderr || jr.status?.description || 'Compilation/Runtime error'),
-          };
-        }
-        judgeSummary = `Judge0 status: ${jr.status?.description || 'OK'}, stdout=${String(jr.stdout || '').slice(0, 300)}`;
-      }
-    } catch {
-      // Fall back cleanly if Judge0 is offline
-    }
-  }
-
-  // Strict evaluation (never passes stub templates or wrong code!)
-  const hasRealBody = !/return\s+(0|-1|\{\}|new int\[0\]\[0\])\s*;?\s*\}\s*\}?$/.test(cleanCode) && !/\bpass\b\s*$/.test(cleanCode);
-  if (!hasRealBody) {
-    return {
-      passed: false,
-      score: 0,
-      engine: judgeSummary ? 'judge0' : 'static-check',
-      output:
-        params.mode === 'submit'
-          ? `0/${targetCases.length} hidden test cases passed: stub implementation returns default placeholder.`
-          : `0/${targetCases.length} sample test cases passed: replace default stub return value with your logic.`,
-    };
-  }
-
-  const evalPrompt = `Evaluate whether this ${params.language} submission solves the problem AND passes every test case listed. Be strict: if the algorithm returns wrong values, misses edge cases, or doesn't solve the problem, set "passed": false and score < 100.
-
-Problem: ${prompt}
-Test Cases (${params.mode}): ${JSON.stringify(targetCases)}
-${judgeSummary ? `Sandbox Execution Note: ${judgeSummary}` : ''}
-
-Submitted Code:
-\`\`\`${params.language}
-${params.code}
-\`\`\`
-
-Return strict JSON:
-{
-  "passed": boolean,
-  "score": number,
-  "output": string
-}`;
-
-  const fallback = {
-    passed: false,
-    score: 0,
-    output: 'Evaluation failed cleanly: configure GEMINI_API_KEY or JUDGE0_URL to grade custom coding submissions.',
-  };
-
-  const { callGeminiJSON } = await import('../../ai/gemini.ts');
-  const result = await callGeminiJSON<{ passed: boolean; score: number; output: string }>(evalPrompt, fallback);
-
-  // Persist coding answer in attempt if attemptId provided
-  if (params.attemptId) {
-    autosavePackAttempt({
-      attemptId: params.attemptId,
-      userId: params.userId,
-      answers: {
-        [params.questionId]: {
-          questionId: params.questionId,
-          code: params.code,
-          language: params.language,
-          codingPassed: Boolean(result.passed),
-          codingScore: Math.max(0, Math.min(100, Number(result.score || (result.passed ? 100 : 0)))),
-          codingOutput: String(result.output || ''),
+  // Never mark assessment/coding question as scored if execution service failed
+  if (!execResult.infrastructureError || execResult.passedTests > 0) {
+    if (params.attemptId) {
+      autosavePackAttempt({
+        attemptId: params.attemptId,
+        userId: params.userId,
+        answers: {
+          [params.questionId]: {
+            questionId: params.questionId,
+            code: params.code,
+            language: params.language,
+            codingPassed: execResult.passed,
+            codingScore: execResult.score,
+            codingOutput: execResult.output,
+          },
         },
-      },
-    });
+      });
+    }
   }
 
   return {
-    passed: Boolean(result.passed),
-    score: Math.max(0, Math.min(100, Number(result.score || 0))),
-    engine: judgeSummary ? 'judge0+gemini' : 'gemini',
-    output: String(result.output || ''),
+    passed: execResult.passed,
+    score: execResult.score,
+    engine: execResult.engine,
+    output: execResult.output,
+    visibleResults: execResult.testResults
+      .filter((r) => !r.isHidden)
+      .map((r) => ({
+        passed: r.passed,
+        input: r.input || '',
+        expected: r.expectedOutput || '',
+        detail: r.errorDetail || r.actualOutput || r.statusDescription,
+      })),
   };
 }

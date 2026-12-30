@@ -20,6 +20,12 @@ import { getAuthenticatedUser } from '@/lib/auth/serverAuth';
 import { practiceDb } from '@/lib/db/nodeDb';
 import { generatePrismJSON } from '@/lib/ai/claude';
 import { INTERVIEW_QUESTION_BANK } from '@/lib/interview/questionBank';
+import {
+  CENTRAL_RUBRIC_VERSION,
+  computeInterviewRubricBreakdown,
+  isEmptyOrSkippedAnswer,
+  type InterviewRubricBreakdown,
+} from '@/lib/evaluation/centralEngine';
 
 export interface MetricEvaluation {
   score: number;
@@ -49,6 +55,10 @@ export interface PrismFinalReport {
   questionEvaluations: QuestionModelAnswer[];
   totalTurns: number;
   completedAt: string;
+  rubricVersion?: string;
+  rubricBreakdown?: InterviewRubricBreakdown;
+  readinessLevel?: 'Placement Ready' | 'Developing' | 'Needs Foundation';
+  evaluationStatus?: 'EVALUATED' | 'FAILED';
   previousAttemptsComparison?: {
     attemptCount: number;
     scoreTrend: Array<{ date: string; score: number; role: string }>;
@@ -87,6 +97,21 @@ export async function POST(req: Request) {
     try {
       const sqliteSession = practiceDb.getInterviewSession(sessionId);
       if (sqliteSession) {
+        if (authUser?.id && sqliteSession.userId && sqliteSession.userId !== authUser.id && sqliteSession.userId !== 'student-demo') {
+          return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+        }
+        // Idempotent retry: return existing finalized report if already completed with valid feedbackSummary
+        if (
+          String(sqliteSession.status).toLowerCase() === 'completed' &&
+          sqliteSession.feedbackSummary &&
+          typeof sqliteSession.feedbackSummary.overallScore === 'number'
+        ) {
+          return NextResponse.json({
+            report: sqliteSession.feedbackSummary,
+            sessionId,
+            cached: true,
+          });
+        }
         sessionRole = sqliteSession.targetRole || sessionRole;
         sessionType = sqliteSession.interviewType || sessionType;
       }
@@ -212,19 +237,39 @@ Return ONLY valid JSON matching this schema:
 }
 `;
 
-    const baseTech = hasEvaluations
-      ? Math.round(turnsWithEval.reduce((sum: number, t: any) => sum + (t.evaluation.technicalAccuracy ?? 70), 0) / turnsWithEval.length)
+    const answeredQuestionTurns = questionTurns.filter((qt) => !isEmptyOrSkippedAnswer(qt.aText));
+    const answeredTurnCount = answeredQuestionTurns.length;
+
+    const baseTech = hasEvaluations && answeredTurnCount > 0
+      ? Math.round(turnsWithEval.reduce((sum: number, t: any) => sum + (t.evaluation.technicalAccuracy ?? 0), 0) / turnsWithEval.length)
       : 0;
-    const baseComm = hasEvaluations
-      ? Math.round(turnsWithEval.reduce((sum: number, t: any) => sum + (t.evaluation.communicationClarity ?? 72), 0) / turnsWithEval.length)
+    const baseComm = hasEvaluations && answeredTurnCount > 0
+      ? Math.round(turnsWithEval.reduce((sum: number, t: any) => sum + (t.evaluation.communicationClarity ?? 0), 0) / turnsWithEval.length)
       : 0;
-    const baseStruct = hasEvaluations
-      ? Math.round(turnsWithEval.reduce((sum: number, t: any) => sum + (t.evaluation.answerStructure ?? 70), 0) / turnsWithEval.length)
+    const baseStruct = hasEvaluations && answeredTurnCount > 0
+      ? Math.round(turnsWithEval.reduce((sum: number, t: any) => sum + (t.evaluation.answerStructure ?? 0), 0) / turnsWithEval.length)
+      : 0;
+    const baseRel = hasEvaluations && answeredTurnCount > 0
+      ? Math.round(turnsWithEval.reduce((sum: number, t: any) => sum + (t.evaluation.relevance ?? baseTech), 0) / turnsWithEval.length)
+      : 0;
+    const basePs = hasEvaluations && answeredTurnCount > 0
+      ? Math.round(turnsWithEval.reduce((sum: number, t: any) => sum + (t.evaluation.problemSolving ?? baseTech), 0) / turnsWithEval.length)
+      : 0;
+    const baseComp = hasEvaluations && answeredTurnCount > 0
+      ? Math.round(turnsWithEval.reduce((sum: number, t: any) => sum + (t.evaluation.completeness ?? baseTech), 0) / turnsWithEval.length)
       : 0;
     const baseConfidence = 0;
-    const baseOverall = hasEvaluations
-      ? Math.round(turnsWithEval.reduce((sum: number, t: any) => sum + (t.evaluation.overallScore ?? 70), 0) / turnsWithEval.length)
-      : 0;
+
+    // 100-mark canonical rubric calculated server-side (zero marks when no questions answered)
+    const fallbackRubric = computeInterviewRubricBreakdown({
+      technicalAccuracyPct: baseTech,
+      completenessPct: baseComp,
+      problemSolvingPct: basePs,
+      communicationPct: baseComm,
+      relevancePct: baseRel,
+      answeredQuestionsCount: answeredTurnCount,
+    });
+    const baseOverall = fallbackRubric.totalScore;
 
     const firstEvidence = turnsWithEval.find((t: any) => t.evaluation?.evidenceQuote)?.evaluation?.evidenceQuote
       || (questionTurns.length > 0 ? 'No stored evidence-based evaluation was available.' : 'No candidate answers were recorded.');
@@ -276,6 +321,7 @@ Return ONLY valid JSON matching this schema:
         'Practice aloud to build fluent phrasing under countdown pressure.',
       ] : ['Complete an interview session to receive personalized recommendations.'],
       questionEvaluations: questionTurns.map((qt, idx) => {
+        const isEmpty = isEmptyOrSkippedAnswer(qt.aText);
         const matchingDbTurn = turnsWithEval.find((t: any) => t.turnIndex === idx || t.questionText === qt.qText);
         const bankModelAnswer = INTERVIEW_QUESTION_BANK.find((item) => item.questionText === qt.qText)?.modelAnswer;
         const knowledgeEvidence = Array.isArray(matchingDbTurn?.evaluation?.knowledgeEvidence)
@@ -289,11 +335,14 @@ Return ONLY valid JSON matching this schema:
           questionText: qt.qText,
           studentAnswer: qt.aText,
           category: qt.category,
-          score: matchingDbTurn ? matchingDbTurn.evaluation.overallScore : 0,
-          feedback: matchingDbTurn?.evaluation?.feedbackImprovement
-            || matchingDbTurn?.evaluation?.constructiveImprovement
-            || matchingDbTurn?.evaluation?.feedbackGood
-            || 'No stored evaluation was available for this answer.',
+          // Strictly 0 marks for empty/unanswered/skipped questions
+          score: isEmpty ? 0 : (matchingDbTurn ? matchingDbTurn.evaluation.overallScore : 0),
+          feedback: isEmpty
+            ? 'No answer submitted for this question (0 marks awarded).'
+            : (matchingDbTurn?.evaluation?.feedbackImprovement
+              || matchingDbTurn?.evaluation?.constructiveImprovement
+              || matchingDbTurn?.evaluation?.feedbackGood
+              || 'No stored evaluation was available for this answer.'),
           modelAnswer: bankModelAnswer
             || (referenceAnswer
               ? `Source-grounded reference (not a complete model answer):\n${referenceAnswer}`
@@ -302,10 +351,14 @@ Return ONLY valid JSON matching this schema:
       }),
       totalTurns: questionTurns.length,
       completedAt: new Date().toISOString(),
+      rubricVersion: CENTRAL_RUBRIC_VERSION,
+      rubricBreakdown: fallbackRubric,
+      readinessLevel: baseOverall >= 75 ? 'Placement Ready' : baseOverall >= 50 ? 'Developing' : 'Needs Foundation',
+      evaluationStatus: 'EVALUATED',
     };
 
     let evaluationResult = fallbackReport;
-    if (questionTurns.length > 0) {
+    if (answeredTurnCount > 0) {
       try {
         const aiGenerated = await Promise.race([
           generatePrismJSON<PrismFinalReport>({
@@ -315,22 +368,44 @@ Return ONLY valid JSON matching this schema:
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500)),
         ]);
 
-        if (aiGenerated && typeof aiGenerated.overallScore === 'number') {
+        if (aiGenerated && typeof aiGenerated.technicalAccuracy?.score === 'number') {
           const generatedQuestions = aiGenerated.questionEvaluations || [];
+          const mappedQuestions = fallbackReport.questionEvaluations.map((fallbackQuestion) => {
+            if (isEmptyOrSkippedAnswer(fallbackQuestion.studentAnswer)) {
+              return { ...fallbackQuestion, score: 0 };
+            }
+            const generatedQuestion = generatedQuestions.find((item) =>
+              item.questionId === fallbackQuestion.questionId || item.questionText === fallbackQuestion.questionText
+            );
+            const rawQScore = typeof generatedQuestion?.score === 'number'
+              ? Math.max(0, Math.min(100, Math.round(generatedQuestion.score)))
+              : fallbackQuestion.score;
+            return {
+              ...fallbackQuestion,
+              score: rawQScore,
+              feedback: generatedQuestion?.feedback || fallbackQuestion.feedback,
+            };
+          });
+
+          const aiRubric = computeInterviewRubricBreakdown({
+            technicalAccuracyPct: Math.max(0, Math.min(100, aiGenerated.technicalAccuracy?.score ?? baseTech)),
+            completenessPct: Math.max(0, Math.min(100, mappedQuestions.reduce((s, q) => s + q.score, 0) / Math.max(1, answeredTurnCount))),
+            problemSolvingPct: Math.max(0, Math.min(100, aiGenerated.structure?.score ?? baseStruct)),
+            communicationPct: Math.max(0, Math.min(100, aiGenerated.communication?.score ?? baseComm)),
+            relevancePct: Math.max(0, Math.min(100, baseRel || aiGenerated.technicalAccuracy?.score || 0)),
+            answeredQuestionsCount: answeredTurnCount,
+          });
+
           evaluationResult = {
             ...aiGenerated,
+            overallScore: aiRubric.totalScore,
+            rubricVersion: CENTRAL_RUBRIC_VERSION,
+            rubricBreakdown: aiRubric,
+            readinessLevel: aiRubric.totalScore >= 75 ? 'Placement Ready' : aiRubric.totalScore >= 50 ? 'Developing' : 'Needs Foundation',
+            evaluationStatus: 'EVALUATED',
             totalTurns: questionTurns.length,
             completedAt: new Date().toISOString(),
-            questionEvaluations: fallbackReport.questionEvaluations.map((fallbackQuestion) => {
-              const generatedQuestion = generatedQuestions.find((item) =>
-                item.questionId === fallbackQuestion.questionId || item.questionText === fallbackQuestion.questionText
-              );
-              return {
-                ...fallbackQuestion,
-                score: generatedQuestion?.score ?? fallbackQuestion.score,
-                feedback: generatedQuestion?.feedback || fallbackQuestion.feedback,
-              };
-            }),
+            questionEvaluations: mappedQuestions,
           };
         }
       } catch (err) {
@@ -372,7 +447,7 @@ Return ONLY valid JSON matching this schema:
       console.warn('[InterviewFinish] SQLite update warning:', dbErr);
     }
 
-    // 6. Best effort Supabase sync
+    // 6. Best effort Supabase sync scoped cleanly to user_id
     try {
       const supabase = await createClient();
       await supabase
@@ -385,6 +460,9 @@ Return ONLY valid JSON matching this schema:
           structure_score: evaluationResult.structure.score,
           confidence_score: evaluationResult.estimatedConfidence.score,
           feedback_summary: JSON.stringify({
+            rubricVersion: evaluationResult.rubricVersion,
+            rubricBreakdown: evaluationResult.rubricBreakdown,
+            readinessLevel: evaluationResult.readinessLevel,
             communication: evaluationResult.communication,
             technicalAccuracy: evaluationResult.technicalAccuracy,
             structure: evaluationResult.structure,
@@ -394,7 +472,8 @@ Return ONLY valid JSON matching this schema:
           }),
           session_history: questionTurns,
         })
-        .eq('id', sessionId);
+        .eq('id', sessionId)
+        .eq('user_id', userId);
     } catch {}
 
     return NextResponse.json({

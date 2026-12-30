@@ -17,6 +17,7 @@ import { calculateReadinessIndex, PillarRawInputs } from '@/lib/readiness/calcul
 import { getAuthenticatedUser } from '@/lib/auth/serverAuth';
 import { getUserOverallPracticeAssessmentScore } from '@/lib/practice/practiceStoreServer';
 import { getPackAttemptHistoryAndStatus } from '@/lib/practice/packs/packEngineServer';
+import { getSqliteDb, practiceDb } from '@/lib/db/nodeDb';
 
 export const dynamic = 'force-dynamic';
 
@@ -36,10 +37,9 @@ export async function GET() {
       profileScore: null,
     };
 
-    // If connected to Supabase, query live user scores
+    // If connected to Supabase, query live user scores (using actual column names overall_score & case-insensitive statuses)
     if (user) {
       try {
-        // 1. Profile score
         const { data: profile } = await supabase
           .from('profiles')
           .select('cgpa, target_role, skills, verification_status')
@@ -47,71 +47,96 @@ export async function GET() {
           .single();
 
         if (profile) {
-          let pScore = 40; // baseline for created profile
+          let pScore = 40;
           if (profile.cgpa && profile.cgpa > 0) pScore += 20;
           if (profile.target_role) pScore += 20;
           if (profile.skills && profile.skills.length > 0) pScore += 20;
           inputs.profileScore = Math.min(100, pScore);
         }
 
-        // 2. Resume score
         const { data: resume } = await supabase
           .from('resume_versions')
           .select('latest_ats_score')
           .eq('user_id', user.id)
           .order('updated_at', { ascending: false })
           .limit(1)
-          .single();
+          .maybeSingle();
 
-        if (resume && resume.latest_ats_score !== undefined) {
+        if (resume && resume.latest_ats_score !== undefined && resume.latest_ats_score !== null) {
           inputs.resumeScore = Number(resume.latest_ats_score);
         }
 
-        // 3. Interview score
-        const { data: interview } = await supabase
+        const { data: interviews } = await supabase
           .from('interview_sessions')
-          .select('score')
+          .select('overall_score, status')
           .eq('user_id', user.id)
-          .eq('status', 'completed')
           .order('created_at', { ascending: false })
-          .limit(1)
-          .single();
+          .limit(5);
 
-        if (interview && interview.score !== undefined) {
-          inputs.interviewScore = Number(interview.score);
+        const completedInt = (interviews || []).find(
+          (i: any) => String(i.status || '').toLowerCase() === 'completed' && i.overall_score != null
+        );
+        if (completedInt) {
+          inputs.interviewScore = Number(completedInt.overall_score);
         }
 
-        // 4. GD score
-        const { data: gd } = await supabase
+        const { data: gdRows } = await supabase
           .from('gd_sessions')
-          .select('evaluation')
+          .select('overall_score, status')
           .eq('user_id', user.id)
-          .eq('status', 'completed')
           .order('created_at', { ascending: false })
-          .limit(1)
-          .single();
+          .limit(5);
 
-        if (gd && gd.evaluation?.overallScore) {
-          inputs.gdScore = Number(gd.evaluation.overallScore);
+        const completedGd = (gdRows || []).find(
+          (g: any) => String(g.status || '').toLowerCase() === 'completed' && g.overall_score != null
+        );
+        if (completedGd) {
+          inputs.gdScore = Number(completedGd.overall_score);
         }
 
-        // 5. Assessment score
-        const { data: asmt } = await supabase
+        const { data: asmtRows } = await supabase
           .from('assessment_attempts')
-          .select('percentage')
+          .select('percentage, status')
           .eq('user_id', user.id)
-          .eq('status', 'completed')
           .order('created_at', { ascending: false })
-          .limit(1)
-          .single();
+          .limit(5);
 
-        if (asmt && asmt.percentage !== undefined) {
-          inputs.assessmentScore = Number(asmt.percentage);
+        const completedAsmt = (asmtRows || []).find(
+          (a: any) => String(a.status || '').toLowerCase() === 'completed' && a.percentage != null
+        );
+        if (completedAsmt) {
+          inputs.assessmentScore = Number(completedAsmt.percentage);
         }
       } catch {
-        // Fall back to baseline calculation
+        // Fall back to local SQLite persistent evaluations
       }
     }
+
+    // Hydrate from verified local SQLite sessions when Supabase records are absent
+    try {
+      if (inputs.interviewScore === null) {
+        const localInts = practiceDb
+          .getUserInterviewSessions(userId)
+          .filter((s: any) => String(s.status || '').toLowerCase() === 'completed' && typeof s.overallScore === 'number');
+        if (localInts.length > 0) {
+          inputs.interviewScore = Number(localInts[0].overallScore);
+        }
+      }
+      if (inputs.gdScore === null) {
+        const db = getSqliteDb();
+        const tableExists = db
+          .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='gd_evaluation_records'")
+          .get();
+        if (tableExists) {
+          const latestGd = db
+            .prepare("SELECT overall_score FROM gd_evaluation_records WHERE user_id = ? AND evaluation_status = 'EVALUATED' ORDER BY created_at DESC LIMIT 1")
+            .get(userId) as { overall_score?: number } | undefined;
+          if (typeof latestGd?.overall_score === 'number') {
+            inputs.gdScore = Number(latestGd.overall_score);
+          }
+        }
+      }
+    } catch {}
 
     // Blend live Practice Arena weighted score + Pack test results into Assessments pillar
     try {
@@ -131,12 +156,7 @@ export async function GET() {
       }
     } catch {}
 
-    // Default baseline values for new student in development if null
-    if (inputs.profileScore === null) inputs.profileScore = 75;
-    if (inputs.resumeScore === null) inputs.resumeScore = 72;
-    if (inputs.interviewScore === null) inputs.interviewScore = 68;
-
-    const report = calculateReadinessIndex(inputs, user?.email || 'Student');
+    const report = calculateReadinessIndex(inputs, authUser?.email || 'Student');
 
     // Persist snapshot to database if available
     if (user) {

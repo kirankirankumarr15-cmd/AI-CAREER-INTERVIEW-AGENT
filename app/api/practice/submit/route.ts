@@ -46,10 +46,11 @@ export async function POST(req: NextRequest) {
     if (question.questionType === 'mcq' && !isCodingOrText) {
       const cleanSelected = (selectedAnswer || '').toString().trim().toUpperCase();
       const cleanCorrect = (question.correctAnswer || '').toString().trim().toUpperCase();
-      isCorrect = cleanSelected === cleanCorrect;
+      isCorrect = cleanCorrect.length > 0 && cleanSelected === cleanCorrect;
     } else {
-      // Coding or conceptual text: student submitted / marked solved
-      isCorrect = true;
+      // Coding or conceptual text: require substantial non-empty submission (never award marks for blank clicks)
+      const submittedText = (selectedAnswer || '').toString().trim();
+      isCorrect = submittedText.length >= 25;
     }
 
     // Record attempt in database with unique constraint (user_id, question_id) upsert
