@@ -8,6 +8,12 @@ import { useProfileStore } from '@/store/useProfileStore';
 import { useProgressStore } from '@/store/useProgressStore';
 import { ttsEngine } from '@/lib/speech/text-to-speech';
 import { sttEngine } from '@/lib/speech/speech-to-text';
+import { HumanInterviewer, type InterviewerVisualState } from '@/components/interview/HumanInterviewer';
+import {
+  buildQuestionKey,
+  computeInterviewProgress,
+  type QuestionProgressRecord,
+} from '@/lib/interview/progress';
 import type { TurnOutput } from '@/lib/ai/dialog-manager';
 import type { PrismFinalReport } from '@/app/api/interview/finish/route';
 import {
@@ -186,6 +192,9 @@ export default function InterviewRoomPage() {
   const [cameraEnabled, setCameraEnabled] = useState(false);
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [isMuted, setIsMuted] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1.0);
+  const [activeSpokenText, setActiveSpokenText] = useState('');
+  const [progressRecords, setProgressRecords] = useState<Record<string, QuestionProgressRecord>>({});
   const [showTextInput, setShowTextInput] = useState(false);
   const [typedAnswer, setTypedAnswer] = useState('');
   const [liveTranscript, setLiveTranscript] = useState('');
@@ -203,7 +212,13 @@ export default function InterviewRoomPage() {
   const flowStateRef = useRef<InterviewFlowState>('IDLE');
   const isCompleteRef = useRef(false);
   const isMutedRef = useRef(false);
+  const playbackRateRef = useRef(1.0);
   const micCheckedRef = useRef(false);
+  const submittingTurnRef = useRef(false);
+
+  useEffect(() => {
+    playbackRateRef.current = playbackRate;
+  }, [playbackRate]);
 
   useEffect(() => {
     flowStateRef.current = flowState;
@@ -262,10 +277,8 @@ export default function InterviewRoomPage() {
         silenceMs: 2500,
         onSilence: (finalText) => {
           const words = finalText.trim().split(/\s+/).filter(Boolean).length;
-          if (sttEngine.getMode() === 'recorder' && words >= 4 && !isCompleteRef.current) {
-            void handleSubmitAnswer(finalText);
-          } else if (sttEngine.getMode() === 'recorder' && words >= 2) {
-            setMicStatusMessage('Voice captured and transcribed. Review below or click Submit Answer.');
+          if (sttEngine.getMode() === 'recorder' && words >= 2) {
+            setMicStatusMessage('Voice captured and transcribed. Review below and click Submit Answer.');
             setFlowState('WAITING_FOR_NEXT_ANSWER');
           }
         },
@@ -282,7 +295,7 @@ export default function InterviewRoomPage() {
     );
   }, [setListening, setAiSpeaking]);
 
-  // ─── Speak via TTS with animated waveform & automatic STT handoff ───────────
+  // ─── Speak via TTS with synchronized Mira lip movement & STT handoff ────────
   const speakMessage = useCallback(
     (text: string, initialState: 'ASKING_QUESTION' | 'RESPONDING' = 'ASKING_QUESTION', onAfterSpeak?: () => void) => {
       const clean = (text || '').trim();
@@ -291,18 +304,20 @@ export default function InterviewRoomPage() {
       // Never overlap microphone with AI speech
       sttEngine.stop();
       setListening(false);
+      setActiveSpokenText(clean);
 
       if (isMutedRef.current) {
         setAiSpeaking(false);
         if (onAfterSpeak) {
           onAfterSpeak();
         } else if (!isCompleteRef.current) {
-          startVoiceCapture();
+          setFlowState('WAITING_FOR_NEXT_ANSWER');
         }
         return;
       }
 
       setFlowState(initialState);
+      const speechLang = language === 'Hindi' ? 'hi-IN' : language === 'Kannada' ? 'kn-IN' : 'en-IN';
       ttsEngine.speak(
         clean,
         () => {
@@ -316,10 +331,16 @@ export default function InterviewRoomPage() {
           } else if (!isCompleteRef.current) {
             startVoiceCapture();
           }
+        },
+        {
+          rate: playbackRateRef.current,
+          lang: speechLang,
+          voiceGender: 'female',
+          preferIndianEnglish: true,
         }
       );
     },
-    [setAiSpeaking, setListening, startVoiceCapture]
+    [language, setAiSpeaking, setListening, startVoiceCapture]
   );
 
   const stopVoiceCapture = useCallback(async () => {
@@ -451,12 +472,14 @@ export default function InterviewRoomPage() {
 
         const perfStart = performance.now();
         const roleLabel = targetRole || profile.targetRole || 'Software Developer';
-        const instantGreeting = `Hello ${profile.fullName ? profile.fullName.split(' ')[0] : 'there'}! Welcome to your ${roleLabel} interview. To get started, could you briefly introduce yourself and tell me about a project you've worked on?`;
+        const firstName = profile.fullName ? profile.fullName.split(' ')[0] : 'there';
+        const instantGreeting = `Hello ${firstName}! I'm Mira, your AI interviewer at PRISM. Welcome to your ${roleLabel} interview. To begin, could you briefly introduce yourself and tell me about a project you've worked on?`;
 
-        // Immediately display & speak the first question (< 2s requirement)
+        // Immediately display & speak Mira's opening question (< 2s requirement)
         didSpeakInitial = true;
         setLastQuestion(instantGreeting);
         setLastQuestionCategory('Introduction');
+        setLastQuestionId('intro_0');
         startTimerCountdown(Date.now() + totalDurationSeconds * 1000);
         setConversationHistory([
           { role: 'ai', text: instantGreeting, category: 'Introduction' },
@@ -603,6 +626,12 @@ export default function InterviewRoomPage() {
   };
 
   useEffect(() => {
+    if (cameraEnabled && stream && videoRef.current && videoRef.current.srcObject !== stream) {
+      videoRef.current.srcObject = stream;
+    }
+  }, [cameraEnabled, stream]);
+
+  useEffect(() => {
     return () => {
       if (stream) {
         stream.getTracks().forEach((track) => track.stop());
@@ -617,6 +646,11 @@ export default function InterviewRoomPage() {
     setFlowState('INTERVIEW_COMPLETED');
     ttsEngine.stop();
     sttEngine.stop();
+    if (stream) {
+      stream.getTracks().forEach((track) => track.stop());
+      setStream(null);
+      setCameraEnabled(false);
+    }
     setListening(false);
     setAiSpeaking(false);
 
@@ -718,8 +752,10 @@ export default function InterviewRoomPage() {
 
   // ─── Submit Student Answer & Progress Turn ──────────────────────────────────
   const handleSubmitAnswer = async (overrideAnswer?: string) => {
+    if (submittingTurnRef.current || isCompleteRef.current) return;
     if (silenceTimer) clearTimeout(silenceTimer);
 
+    const isSkipAction = typeof overrideAnswer === 'string' && overrideAnswer.startsWith('[Skipped');
     let capturedAnswer = overrideAnswer ?? (typedAnswer || liveTranscript || '');
     if (!overrideAnswer && isListening && sttEngine.getMode() === 'recorder') {
       setFlowState('PROCESSING_ANSWER');
@@ -734,11 +770,14 @@ export default function InterviewRoomPage() {
     }
 
     const finalAnswer = capturedAnswer.trim();
-    if (!finalAnswer || finalAnswer.split(/\s+/).filter(Boolean).length < 2) {
+    if (!finalAnswer || (!isSkipAction && finalAnswer.split(/\s+/).filter(Boolean).length < 2)) {
       setSessionError('Please speak or type a complete answer (at least a few words) before submitting.');
       setFlowState('WAITING_FOR_NEXT_ANSWER');
       return;
     }
+
+    submittingTurnRef.current = true;
+    const currentQKey = buildQuestionKey(sessionId, turnIndex, lastQuestionId);
 
     setSessionError(null);
     setFailedAnswerDraft(null);
@@ -789,6 +828,7 @@ export default function InterviewRoomPage() {
           companyName: companyName || undefined,
           experienceLevel: experienceLevel || 'Fresh Graduate',
           isFirstTimerMode: false,
+          skipped: isSkipAction,
           difficultyPolicy,
           conversationHistory: updatedHistory.slice(-10),
           profile: {
@@ -874,6 +914,17 @@ export default function InterviewRoomPage() {
       const next: TurnOutput = data.next;
       const conv = data.conversation || {};
 
+      // Only record answered vs skipped progress AFTER backend validation succeeds
+      setProgressRecords((prev) => ({
+        ...prev,
+        [currentQKey]: {
+          questionKey: currentQKey,
+          questionIndex: turnIndex,
+          status: isSkipAction ? 'skipped' : 'answered',
+          submittedAt: new Date().toISOString(),
+        },
+      }));
+
       // Update Running Real-time Scorecard from live evaluated answer
       if (data.runningScores) {
         setRunningScores(data.runningScores);
@@ -914,6 +965,7 @@ export default function InterviewRoomPage() {
       setFlowState('WAITING_FOR_NEXT_ANSWER');
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
+      submittingTurnRef.current = false;
       setProcessing(false);
     }
   };
@@ -944,8 +996,21 @@ export default function InterviewRoomPage() {
   const isUrgentTimer = secondsRemaining <= 30;
   const isWarningTimer = secondsRemaining <= 120 && secondsRemaining > 30;
 
-  // Question progress percentage
-  const progressPercent = Math.min(100, Math.round(((turnIndex + 1) / totalTurns) * 100));
+  // Honest answered progress: 0% until an answer is validated & submitted (skip != answered)
+  const progressSummary = computeInterviewProgress(totalTurns, progressRecords);
+  const progressPercent = progressSummary.answeredPercent;
+
+  const miraVisualState: InterviewerVisualState = isPaused
+    ? 'PAUSED'
+    : isComplete || flowState === 'INTERVIEW_COMPLETED'
+      ? 'COMPLETED'
+      : flowState === 'PROCESSING_ANSWER' || flowState === 'GENERATING_RESPONSE'
+        ? 'THINKING'
+        : isAiSpeaking || flowState === 'SPEAKING' || flowState === 'ASKING_QUESTION' || flowState === 'RESPONDING'
+          ? 'SPEAKING'
+          : isListening || flowState === 'LISTENING' || flowState === 'WAITING_FOR_NEXT_ANSWER'
+            ? 'LISTENING'
+            : 'READY';
 
   return (
     <div className="fixed inset-0 z-[100] bg-[#070A13] text-slate-200 font-sans flex flex-col overflow-hidden select-none">
@@ -1023,9 +1088,11 @@ export default function InterviewRoomPage() {
               const nextPaused = !isPaused;
               setIsPaused(nextPaused);
               if (nextPaused) {
-                ttsEngine.stop();
+                ttsEngine.pause();
                 sttEngine.stop();
                 setListening(false);
+              } else {
+                ttsEngine.resume();
               }
             }}
             aria-label={isPaused ? 'Resume Interview' : 'Pause Interview'}
@@ -1192,152 +1259,31 @@ export default function InterviewRoomPage() {
             </div>
           )}
 
-          {/* ── TOP CENTRAL: AI INTERVIEWER STAGE ──────────────────────────── */}
-          <div className="relative rounded-3xl border border-slate-800/80 bg-gradient-to-b from-[#0D1424] to-[#090D1A] shadow-2xl p-6 sm:p-8 flex flex-col items-center justify-center min-h-[300px] overflow-hidden">
-            {/* Subtle Blue/Cyan Ambient Radial Glow */}
-            <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_35%,rgba(37,99,235,0.12),transparent_70%)] pointer-events-none" />
-
-            {/* AI State Badge in Top Corner */}
-            <div className="absolute top-4 left-4 flex items-center gap-2">
-              <div
-                data-flow-state={flowState}
-                className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900/80 border border-slate-700/60 text-[11px] font-semibold text-slate-300"
-              >
-                {(flowState === 'SPEAKING' || flowState === 'ASKING_QUESTION' || flowState === 'RESPONDING') && (
-                  <>
-                    <span className="w-2 h-2 rounded-full bg-blue-400 animate-ping" />
-                    <span className="text-blue-300">{FLOW_STATE_LABELS[flowState]}</span>
-                  </>
-                )}
-                {(flowState === 'LISTENING' || flowState === 'WAITING_FOR_NEXT_ANSWER') && (
-                  <>
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                    <span className="text-emerald-300">{FLOW_STATE_LABELS[flowState]}</span>
-                  </>
-                )}
-                {flowState === 'PROCESSING_ANSWER' && (
-                  <>
-                    <span className="w-2 h-2 rounded-full bg-amber-400 animate-spin" />
-                    <span className="text-amber-300">{FLOW_STATE_LABELS[flowState]}</span>
-                  </>
-                )}
-                {flowState === 'GENERATING_RESPONSE' && (
-                  <>
-                    <span className="w-2 h-2 rounded-full bg-purple-400 animate-pulse" />
-                    <span className="text-purple-300">{FLOW_STATE_LABELS[flowState]}</span>
-                  </>
-                )}
-                {flowState === 'IDLE' && (
-                  <>
-                    <span className="w-2 h-2 rounded-full bg-slate-500" />
-                    <span className="text-slate-400">{FLOW_STATE_LABELS[flowState]}</span>
-                  </>
-                )}
-                {flowState === 'INTERVIEW_COMPLETED' && (
-                  <>
-                    <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                    <span className="text-emerald-300">{FLOW_STATE_LABELS[flowState]}</span>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {/* Camera Preview Toggle Badge */}
-            <div className="absolute top-4 right-4">
-              <button
-                onClick={toggleCamera}
-                className={`flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-semibold transition-all ${cameraEnabled
-                    ? 'bg-blue-950/60 border-blue-500 text-blue-300'
-                    : 'bg-slate-900/80 border-slate-700/60 text-slate-400 hover:text-white'
-                  }`}
-              >
-                {cameraEnabled ? <Video className="h-3.5 w-3.5 text-blue-400" /> : <VideoOff className="h-3.5 w-3.5" />}
-                <span>{cameraEnabled ? 'Camera On' : 'Enable Camera'}</span>
-              </button>
-            </div>
-
-            {/* Center: Holographic Animated AI Interviewer Orb */}
-            <div className="relative my-4 flex flex-col items-center">
-              {/* Outer Pulsing Waveform Ring */}
-              <motion.div
-                animate={{
-                  scale: isAiSpeaking ? [1, 1.25, 1.05, 1.2, 1] : [1, 1.05, 1],
-                  opacity: isAiSpeaking ? [0.6, 0.9, 0.7] : [0.2, 0.35, 0.2],
-                }}
-                transition={{ repeat: Infinity, duration: isAiSpeaking ? 1.5 : 4, ease: 'easeInOut' }}
-                className={`absolute -inset-6 rounded-full blur-xl transition-colors ${isAiSpeaking
-                    ? 'bg-gradient-to-r from-blue-500/40 via-cyan-400/40 to-indigo-500/40'
-                    : isListening
-                      ? 'bg-emerald-500/30'
-                      : 'bg-blue-600/10'
-                  }`}
-              />
-
-              {/* Middle Rotating Neural Particle Orbit */}
-              <motion.div
-                animate={{ rotate: 360 }}
-                transition={{ repeat: Infinity, duration: 18, ease: 'linear' }}
-                className="w-32 h-32 rounded-full border border-blue-500/30 border-dashed flex items-center justify-center p-2"
-              >
-                {/* Inner Glow Core */}
-                <div className="w-full h-full rounded-full bg-gradient-to-br from-[#1E293B] via-[#0F172A] to-[#1E3A8A] flex items-center justify-center border border-blue-400/30 shadow-inner relative overflow-hidden">
-                  {/* Subtle inner grid aura */}
-                  <div className="absolute inset-0 bg-[radial-gradient(#38bdf8_1px,transparent_1px)] [background-size:12px_12px] opacity-20" />
-
-                  {/* AI Interviewer Avatar Icon */}
-                  <div className="relative z-10 flex flex-col items-center">
-                    <Brain className={`h-10 w-10 transition-colors ${isAiSpeaking
-                        ? 'text-cyan-400'
-                        : isListening
-                          ? 'text-emerald-400'
-                          : 'text-blue-400'
-                      }`} />
-                  </div>
-                </div>
-              </motion.div>
-
-              {/* Interviewer Name & Title */}
-              <div className="mt-4 text-center">
-                <h3 className="text-base font-bold text-white tracking-tight">PRISM AI Interviewer</h3>
-                <p className="text-xs text-slate-400 font-medium">Senior Engineering Placement Evaluator</p>
-              </div>
-
-              {/* Dynamic Sound Waveform Bars (Reacts when AI speaks) */}
-              <div className="flex items-center gap-1.5 h-6 mt-3">
-                {[14, 22, 10, 28, 18, 24, 12, 26, 16, 20, 14, 25].map((h, i) => (
-                  <motion.div
-                    key={i}
-                    animate={{
-                      height: isAiSpeaking ? [8, h, 6, h * 0.7, 8] : 4,
-                      opacity: isAiSpeaking ? 1 : 0.25,
-                    }}
-                    transition={{
-                      repeat: Infinity,
-                      duration: 0.6 + (i % 3) * 0.2,
-                      ease: 'easeInOut',
-                    }}
-                    className={`w-1 rounded-full ${isAiSpeaking
-                        ? 'bg-gradient-to-t from-blue-500 to-cyan-300'
-                        : 'bg-slate-600'
-                      }`}
-                  />
-                ))}
-              </div>
-            </div>
-
-            {/* Optional Picture-in-Picture Webcam Stream */}
-            {cameraEnabled && (
-              <motion.div
-                initial={{ opacity: 0, scale: 0.9 }}
-                animate={{ opacity: 1, scale: 1 }}
-                className="absolute bottom-4 right-4 w-32 sm:w-40 h-24 sm:h-28 rounded-2xl overflow-hidden border-2 border-blue-500/60 shadow-xl bg-black"
-              >
-                <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover -scale-x-100" />
-                <div className="absolute bottom-1 left-2 text-[9px] font-bold text-white bg-black/60 px-1.5 py-0.5 rounded">
-                  Candidate View
-                </div>
-              </motion.div>
-            )}
+          {/* ── TOP CENTRAL: MIRA REALISTIC AI VIDEO INTERVIEWER STAGE ─────── */}
+          <div className="relative shrink-0 rounded-3xl border border-slate-800/80 bg-[#090D1A] shadow-2xl p-2 sm:p-3 overflow-hidden">
+            <HumanInterviewer
+              visualState={miraVisualState}
+              interviewerName="Mira"
+              interviewerRole={`Senior Technical AI Interviewer • ${targetRole || 'PRISM AI'}`}
+              avatarSrc="/avatars/mira/portrait.jpg"
+              spokenText={activeSpokenText || lastQuestion}
+              captionText={streamedInterviewerDraft || activeSpokenText || lastQuestion}
+              isMuted={isMuted}
+              playbackRate={playbackRate}
+              onToggleMute={() => {
+                const nextMute = !isMuted;
+                setIsMuted(nextMute);
+                if (nextMute) {
+                  ttsEngine.stop();
+                  setAiSpeaking(false);
+                }
+              }}
+              onChangePlaybackRate={(rate) => setPlaybackRate(rate)}
+              cameraEnabled={cameraEnabled}
+              candidateVideoRef={videoRef}
+              onToggleCamera={toggleCamera}
+              candidateName={profile.fullName || 'Candidate'}
+            />
           </div>
 
           {/* ── BOTTOM CENTRAL: DEDICATED AI QUESTION CARD ────────────────── */}
@@ -1353,9 +1299,12 @@ export default function InterviewRoomPage() {
                 </span>
               </div>
 
-              {/* Progress Bar */}
+              {/* Progress Bar (honest answered count only) */}
               <div className="flex items-center gap-2">
-                <span className="text-[11px] text-slate-400 font-semibold">{progressPercent}% Completed</span>
+                <span className="text-[11px] text-slate-400 font-semibold" data-testid="answered-progress-label">
+                  {progressSummary.answeredCount}/{progressSummary.totalQuestions} Answered ({progressPercent}%)
+                  {progressSummary.skippedCount > 0 ? ` • ${progressSummary.skippedCount} Skipped` : ''}
+                </span>
                 <div className="w-24 bg-slate-800 h-2 rounded-full overflow-hidden">
                   <div
                     className="bg-blue-500 h-full transition-all duration-500 rounded-full"

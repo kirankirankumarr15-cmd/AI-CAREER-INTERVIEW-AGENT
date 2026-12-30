@@ -30,7 +30,9 @@ test.describe('Interview Room & Sandbox stability', () => {
     await page.goto(`${BASE_URL}/interview/room`, { waitUntil: 'domcontentloaded' });
 
     // Confirm first question renders cleanly without AbortError console errors
-    await expect(page.getByText(/To get started, could you briefly introduce yourself/i)).toBeVisible({
+    await expect(
+      page.getByText(/To (begin|get started), could you briefly introduce yourself/i).first()
+    ).toBeVisible({
       timeout: 15000,
     });
     await page.waitForTimeout(3000);

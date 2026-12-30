@@ -1,3 +1,6 @@
+import { sharedAudioSynchronizer } from '@/lib/avatar/AudioSynchronizer';
+import { normalizeTextForSpeech } from '@/lib/avatar/VisemeMapper';
+
 export interface TTSOptions {
   rate?: number;
   pitch?: number;
@@ -6,6 +9,7 @@ export interface TTSOptions {
   lang?: string;
   voiceId?: string;
   voiceGender?: 'male' | 'female';
+  preferIndianEnglish?: boolean;
 }
 
 export class TextToSpeechEngine {
@@ -50,13 +54,33 @@ export class TextToSpeechEngine {
     this.stop();
     const gen = this.generation;
 
-    const cleanText = (text || '').trim();
+    const cleanText = normalizeTextForSpeech(text || '');
     if (!cleanText) {
       onEnd?.();
       return;
     }
 
     void this.speakWithElevenLabsOrFallback(cleanText, gen, onStart, onEnd, opts);
+  }
+
+  public pause(): void {
+    sharedAudioSynchronizer.pause();
+    if (this.activeAudio && !this.activeAudio.paused) {
+      try { this.activeAudio.pause(); } catch {}
+    }
+    if (this.synth && this.synth.speaking && !this.synth.paused) {
+      try { this.synth.pause(); } catch {}
+    }
+  }
+
+  public resume(): void {
+    sharedAudioSynchronizer.resume();
+    if (this.activeAudio && this.activeAudio.paused) {
+      void this.activeAudio.play().catch(() => {});
+    }
+    if (this.synth && this.synth.paused) {
+      try { this.synth.resume(); } catch {}
+    }
   }
 
   private async speakWithElevenLabsOrFallback(
@@ -68,7 +92,9 @@ export class TextToSpeechEngine {
   ) {
     if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
       const ctrl = new AbortController();
-      const fetchTimer = setTimeout(() => ctrl.abort(), 4500);
+      const fetchTimer = setTimeout(() => {
+        if (!ctrl.signal.aborted) ctrl.abort('tts_timeout');
+      }, 4500);
       try {
         const res = await fetch('/api/speech/speak', {
           method: 'POST',
@@ -76,6 +102,7 @@ export class TextToSpeechEngine {
           body: JSON.stringify({
             text: cleanText,
             ...(opts.voiceId ? { voiceId: opts.voiceId } : {}),
+            ...(opts.lang ? { lang: opts.lang } : {}),
           }),
           signal: ctrl.signal,
         });
@@ -87,6 +114,8 @@ export class TextToSpeechEngine {
           if (gen !== this.generation) return;
           const url = URL.createObjectURL(blob);
           const audio = new Audio(url);
+          audio.playbackRate = opts.rate ?? 1.0;
+          audio.volume = Math.max(0, Math.min(1, opts.volume ?? 1.0));
           this.activeAudio = audio;
           this.activeAudioUrl = url;
 
@@ -100,16 +129,19 @@ export class TextToSpeechEngine {
 
           audio.onplay = () => {
             if (gen !== this.generation) return;
+            sharedAudioSynchronizer.attachAudioElement(audio);
             this.isSpeaking = true;
             onStart?.();
           };
           audio.onended = () => {
+            sharedAudioSynchronizer.stop();
             cleanupAudio();
             if (gen !== this.generation) return;
             this.isSpeaking = false;
             onEnd?.();
           };
           audio.onerror = () => {
+            sharedAudioSynchronizer.stop();
             cleanupAudio();
             if (gen !== this.generation) return;
             this.isSpeaking = false;
@@ -151,10 +183,10 @@ export class TextToSpeechEngine {
     }
 
     const utterance = new SpeechSynthesisUtterance(cleanText);
-    utterance.rate = opts.rate ?? 0.96;
-    utterance.pitch = opts.pitch ?? 1.0;
-    utterance.volume = opts.volume ?? 1.0;
-    utterance.lang = opts.lang ?? 'en-US';
+    utterance.rate = opts.rate ?? 0.98;
+    utterance.pitch = opts.pitch ?? 1.03;
+    utterance.volume = Math.max(0, Math.min(1, opts.volume ?? 1.0));
+    utterance.lang = opts.lang ?? (opts.preferIndianEnglish !== false ? 'en-IN' : 'en-US');
 
     const pickVoice = () => {
       const voices = this.voices.length > 0 ? this.voices : this.synth!.getVoices();
@@ -176,21 +208,37 @@ export class TextToSpeechEngine {
           voices.find((v) => v.lang.startsWith('en-US') || v.lang.startsWith('en-GB') || v.lang.startsWith('en'))
         );
       }
+      // Prioritize warm, clear Indian English female voice when available
+      if (opts.preferIndianEnglish !== false) {
+        const indianFemale = voices.find(
+          (v) =>
+            (v.lang.toLowerCase() === 'en-in' || /india/i.test(v.name)) &&
+            /female|neerja|heera|kalpana|priya|aditi|raveena|google/i.test(v.name) &&
+            !/\b(rishi|prabhat|male)\b/i.test(v.name)
+        );
+        if (indianFemale) return indianFemale;
+        const anyIndian = voices.find((v) => v.lang.toLowerCase() === 'en-in' && !/\b(rishi|prabhat|male)\b/i.test(v.name));
+        if (anyIndian) return anyIndian;
+      }
       return (
-        voices.find((v) => /female|neerja|zira|samantha|victoria|jenny|aria|karen|moira|tessa/i.test(v.name) && v.lang.startsWith('en'))
+        voices.find((v) => /female|neerja|zira|samantha|victoria|jenny|aria|karen|moira|tessa|ava/i.test(v.name) && v.lang.startsWith('en'))
         || voices.find((v) => (v.name.includes('Google') || v.name.includes('Natural')) && v.lang.startsWith('en'))
         || voices.find((v) => v.lang.startsWith('en-US') || v.lang.startsWith('en-GB') || v.lang.startsWith('en'))
       );
     };
 
     const selected = pickVoice();
-    if (selected) utterance.voice = selected;
+    if (selected) {
+      utterance.voice = selected;
+      utterance.lang = selected.lang || utterance.lang;
+    }
     if (opts.voiceGender === 'male' && opts.pitch === undefined && selected && /female|neerja|zira|samantha|victoria|jenny|aria|karen|moira|tessa/i.test(selected.name)) {
       utterance.pitch = 0.85;
     }
 
     const finish = () => {
       if (gen !== this.generation) return;
+      sharedAudioSynchronizer.stop();
       this.isSpeaking = false;
       this.currentUtterance = null;
       this.clearTimers();
@@ -203,6 +251,7 @@ export class TextToSpeechEngine {
         clearTimeout(this.noStartTimeout);
         this.noStartTimeout = null;
       }
+      sharedAudioSynchronizer.startSpeechSynthesisTracking();
       this.isSpeaking = true;
       onStart?.();
       // Chrome workaround: periodically resume during long speech
@@ -211,11 +260,25 @@ export class TextToSpeechEngine {
         if (this.synth?.paused) {
           try { this.synth.resume(); } catch {}
         }
-        // Some Chrome builds stop speaking silently; nudge if stuck
         if (this.synth && !this.synth.speaking && !this.synth.paused && this.currentUtterance === utterance) {
           // let onend/onerror handle it naturally
         }
       }, 3000);
+    };
+
+    utterance.onboundary = (ev) => {
+      if (gen !== this.generation) return;
+      if (typeof ev.charIndex === 'number') {
+        sharedAudioSynchronizer.recordSpeechBoundary(ev.charIndex);
+      }
+    };
+
+    utterance.onpause = () => {
+      if (gen === this.generation) sharedAudioSynchronizer.pause();
+    };
+
+    utterance.onresume = () => {
+      if (gen === this.generation) sharedAudioSynchronizer.resume();
     };
 
     utterance.onend = () => finish();
@@ -300,6 +363,7 @@ export class TextToSpeechEngine {
 
   public stop() {
     this.generation += 1;
+    sharedAudioSynchronizer.stop();
     this.clearTimers();
     if (this.activeAudio) {
       try {
