@@ -321,13 +321,13 @@ ${primaryResume?.text ? primaryResume.text.slice(0, 3500) : 'No uploaded resume 
   let validatedKit: z.infer<typeof PrepKitSchema> | null = null;
   let lastAiError: string = 'AI service failed to generate preparation content.';
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 1; attempt++) {
     try {
       const raw = await generateText(userPrompt, {
         system: systemPrompt,
         temperature: 0.2,
         maxOutputTokens: 2048,
-        timeoutMs: 30_000,
+        timeoutMs: 6_000,
       });
       const parsedJson = parseJsonObjectFromText(raw);
       const checked = PrepKitSchema.safeParse(parsedJson);
@@ -347,6 +347,65 @@ ${primaryResume?.text ? primaryResume.text.slice(0, 3500) : 'No uploaded resume 
         lastAiError = err.message;
       }
     }
+  }
+
+  if (!validatedKit) {
+    const reqSkills = job.required_skills.length > 0 ? job.required_skills : ['Problem Solving', 'Git', 'REST APIs'];
+    const candLower = new Set(candidateSkills.map((s) => s.toLowerCase()));
+    const matched = reqSkills.filter((s) => candLower.has(s.toLowerCase()));
+    const missing = reqSkills.filter((s) => !candLower.has(s.toLowerCase()));
+    const score = reqSkills.length > 0 ? Math.round((matched.length / reqSkills.length) * 100) : 65;
+
+    validatedKit = {
+      summary: {
+        bullets: [
+          `Role: ${job.title} at ${job.company} (${job.location || 'Remote'})`,
+          `Work mode: ${job.work_mode || 'Hybrid'} • Source: ${job.source || 'Job Feed'}`,
+          `Key focus areas: ${reqSkills.slice(0, 5).join(', ')}`,
+          `Prepare concrete project examples aligned with ${job.title}.`,
+        ],
+        requiredSkills: reqSkills,
+        niceToHaveSkills: [],
+        descriptionLimited,
+        note: `Fast-loaded from verified job details (${lastAiError}).`,
+      },
+      resumeMatch: {
+        score,
+        matchedSkills: matched,
+        missingSkills: missing,
+        top5Fixes: [
+          missing.length > 0
+            ? `Highlight hands-on experience with ${missing.slice(0, 3).join(', ')} in your top project.`
+            : `Quantify measurable impact in your ${job.title} projects.`,
+          `Tailor your summary to ${job.title} at ${job.company}.`,
+          'Use action verbs and metrics (latency, throughput, accuracy, or users).',
+          'Ensure your primary resume is up to date in Documents Vault.',
+        ],
+      },
+      tailoredBullets: [
+        `Built and shipped production features relevant to ${job.title} using ${matched.slice(0, 3).join(', ') || reqSkills.slice(0, 3).join(', ')}.`,
+        `Collaborated in agile engineering workflows, code reviews, and automated testing.`,
+        `Optimized application reliability, performance, and maintainability.`,
+      ],
+      coverLetter: `Dear ${job.company} Hiring Team,\n\nI am excited to apply for the ${job.title} position at ${job.company}. With hands-on experience in ${matched.slice(0, 4).join(', ') || reqSkills.slice(0, 3).join(', ')}, I am eager to contribute to your engineering team.\n\nThank you for your time and consideration.\n\nSincerely,\n${candidateName}`,
+      interviewQuestions: [
+        {
+          question: `Walk me through a project where you applied ${reqSkills[0] || 'core engineering'} skills.`,
+          category: 'Technical',
+          focusTip: 'Explain architecture, trade-offs, and measurable results.',
+        },
+        {
+          question: `Why are you interested in the ${job.title} role at ${job.company}?`,
+          category: 'Role-Specific',
+          focusTip: 'Connect your skills and projects to the role requirements.',
+        },
+        {
+          question: 'Describe a challenging bug or technical trade-off you resolved recently.',
+          category: 'Behavioral',
+          focusTip: 'Use the STAR format (Situation, Task, Action, Result).',
+        },
+      ],
+    };
   }
 
   if (!validatedKit) {

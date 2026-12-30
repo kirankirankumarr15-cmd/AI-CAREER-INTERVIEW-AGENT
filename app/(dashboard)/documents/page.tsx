@@ -126,7 +126,7 @@ export default function DocumentsPage() {
         cache: 'no-store',
       });
       if (res.status === 401) {
-        router.push('/login?redirect=%2Fdocuments');
+        setErrorMsg('Session expired or could not be verified. Please click Retry or sign in again.');
         return;
       }
       const data = await res.json().catch(() => ({}));

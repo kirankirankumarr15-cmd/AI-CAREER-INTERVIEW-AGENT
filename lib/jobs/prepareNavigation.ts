@@ -23,8 +23,25 @@ export async function prepareAndOpenJob(params: {
     return;
   }
 
-  // Navigate immediately (<1s perceived latency) while recording the application in background
-  router.push(`/apply/prepare/${encodeURIComponent(job.id)}`);
+  // Save snapshot in sessionStorage so /applications/prepare/[jobId] opens instantaneously
+  try {
+    sessionStorage.setItem(
+      `prepare_job_${job.id}`,
+      JSON.stringify({
+        id: job.id,
+        title: job.title,
+        company: job.company,
+        location: job.location || '',
+        source: job.source || 'Job Feed',
+        applyUrl: job.applyUrl || '',
+        description: job.description || '',
+        requiredSkills: Array.isArray(job.requiredSkills) ? job.requiredSkills : [],
+      })
+    );
+  } catch {}
+
+  // Navigate immediately (<1s perceived latency) to the 6-tab Preparation Workspace
+  router.push(`/applications/prepare/${encodeURIComponent(job.id)}`);
 
   void fetch('/api/applications', {
     method: 'POST',

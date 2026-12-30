@@ -96,7 +96,7 @@ export default function ApplicationsPage() {
           setFewMatches(Boolean(cachedData.fewMatches));
           setNearbyRoles(Array.isArray(cachedData.nearbyRoles) ? cachedData.nearbyRoles : []);
           for (const j of cachedJobs.slice(0, 6)) {
-            router.prefetch(`/apply/prepare/${encodeURIComponent(j.id)}`);
+            router.prefetch(`/applications/prepare/${encodeURIComponent(j.id)}`);
           }
           return;
         }
@@ -129,7 +129,7 @@ export default function ApplicationsPage() {
         setNearbyRoles(Array.isArray(dData.nearbyRoles) ? dData.nearbyRoles : []);
         localStorage.setItem(cacheRoleKey, String(Date.now()));
         for (const j of freshJobs.slice(0, 6)) {
-          router.prefetch(`/apply/prepare/${encodeURIComponent(j.id)}`);
+          router.prefetch(`/applications/prepare/${encodeURIComponent(j.id)}`);
         }
       } catch (err: unknown) {
         setJobsError(err instanceof Error ? err.message : 'Could not load relevant jobs.');
@@ -342,11 +342,11 @@ export default function ApplicationsPage() {
                     </button>
                   )}
 
-                  {app.apply_url && (
+                  {app.apply_url && /^https?:\/\//i.test(app.apply_url) && (
                     <a
                       href={app.apply_url}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold inline-flex items-center gap-1"
                     >
                       Apply URL <ExternalLink className="h-3 w-3" />
@@ -587,8 +587,8 @@ export default function ApplicationsPage() {
                       <button
                         type="button"
                         disabled={preparingJobId === job.id}
-                        onMouseEnter={() => router.prefetch(`/apply/prepare/${encodeURIComponent(job.id)}`)}
-                        onFocus={() => router.prefetch(`/apply/prepare/${encodeURIComponent(job.id)}`)}
+                        onMouseEnter={() => router.prefetch(`/applications/prepare/${encodeURIComponent(job.id)}`)}
+                        onFocus={() => router.prefetch(`/applications/prepare/${encodeURIComponent(job.id)}`)}
                         onClick={() => {
                           if (busyJobRef.current.has(`prep:${job.id}`)) return;
                           busyJobRef.current.add(`prep:${job.id}`);

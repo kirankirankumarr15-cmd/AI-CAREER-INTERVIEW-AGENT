@@ -224,7 +224,7 @@ export default function StudentSignUpPage() {
   return (
     <AuthShell>
       {/* Main Form Card */}
-      <div className="bg-white rounded-3xl p-6 sm:p-8 shadow-xl border border-slate-200 space-y-6 animate-fade-in-up">
+      <div className="auth-light-card bg-white rounded-3xl p-6 sm:p-8 shadow-xl border border-slate-200 space-y-6 animate-fade-in-up">
         {/* Header Section */}
         <div className="flex flex-col items-center text-center">
           <p className="text-[17px] font-black text-slate-900 tracking-tight">

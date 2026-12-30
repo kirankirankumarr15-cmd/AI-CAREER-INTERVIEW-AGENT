@@ -70,7 +70,10 @@ export default function LoginPage() {
     try {
       const key = loginEmail ? `careerpilot_tracked_login_${loginEmail.toLowerCase()}` : '';
       if (key && sessionStorage.getItem(key)) return;
-      const response = await fetch('/api/auth/track-login', { method: 'POST' });
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 1500);
+      const response = await fetch('/api/auth/track-login', { method: 'POST', signal: controller.signal });
+      clearTimeout(timer);
       if (response.ok && key) sessionStorage.setItem(key, '1');
       if (!response.ok) console.warn('[Login] Could not sync login activity to the dashboard.');
     } catch (error) {
@@ -242,7 +245,7 @@ export default function LoginPage() {
     >
       {/* Main Container */}
       <div className="relative z-10 w-full max-w-[440px] my-auto">
-        <div className="bg-white rounded-3xl shadow-xl border border-slate-200 p-8 sm:p-10 space-y-6">
+        <div className="auth-light-card bg-white rounded-3xl shadow-xl border border-slate-200 p-8 sm:p-10 space-y-6">
 
           {/* College Header */}
           <div className="text-center space-y-2">
@@ -357,7 +360,7 @@ export default function LoginPage() {
                   autoComplete="off"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder={activeTab === 'HOD' ? 'hod@pesitm.edu.in' : 'student@pesitm.edu.in'}
+                  placeholder={activeTab === 'HOD' ? 'hod@pesitm.edu.in' : 'name@example.com'}
                   className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>

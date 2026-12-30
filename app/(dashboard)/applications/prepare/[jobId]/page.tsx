@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { useParams, useRouter } from 'next/navigation';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import {
   ArrowLeft,
@@ -17,10 +17,12 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { useInterviewStore } from '@/store/useInterviewStore';
+import { CompanyPrepTab } from '@/components/jobs/CompanyPrepTab';
 
 export default function JobPrepareKitPage() {
   const params = useParams();
   const router = useRouter();
+  const searchParams = useSearchParams();
   const jobId = decodeURIComponent(String(params?.jobId || ''));
   const { startInterview } = useInterviewStore();
 
@@ -28,10 +30,17 @@ export default function JobPrepareKitPage() {
   const [kit, setKit] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [tab, setTab] = useState<'overview' | 'resume' | 'interview' | 'company' | 'study' | 'apply'>('overview');
+  const initialTab = searchParams?.get('tab');
+  const [tab, setTab] = useState<'overview' | 'resume' | 'interview' | 'company' | 'study' | 'apply'>(
+    initialTab === 'company' || initialTab === 'resume' || initialTab === 'interview' || initialTab === 'study' || initialTab === 'apply'
+      ? initialTab
+      : 'overview'
+  );
   const [studyDays, setStudyDays] = useState<3 | 7 | 14>(7);
   const [coverLetter, setCoverLetter] = useState('');
   const [appliedNotice, setAppliedNotice] = useState<string | null>(null);
+  const [refreshingCompany, setRefreshingCompany] = useState(false);
+  const [companyRefreshError, setCompanyRefreshError] = useState<string | null>(null);
 
   const loadKit = async () => {
     setLoading(true);
@@ -120,6 +129,42 @@ export default function JobPrepareKitPage() {
       </div>
     );
   }
+
+  const handleRefreshCompanyResearch = async () => {
+    if (!snapshot) return;
+    setRefreshingCompany(true);
+    setCompanyRefreshError(null);
+    try {
+      const res = await fetch('/api/jobs/prepare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          id: snapshot.id || jobId,
+          title: snapshot.title || 'Software Engineer',
+          company: snapshot.company || 'Company',
+          location: snapshot.location || '',
+          source: snapshot.source || '',
+          applyUrl: snapshot.apply_url || snapshot.applyUrl || '',
+          description: snapshot.description || '',
+          requiredSkills: Array.isArray(snapshot.required_skills)
+            ? snapshot.required_skills
+            : Array.isArray(snapshot.requiredSkills)
+            ? snapshot.requiredSkills
+            : [],
+          forceRefresh: true,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Failed to refresh company research.');
+      if (data.snapshot) setSnapshot(data.snapshot);
+      if (data.kit) setKit(data.kit);
+    } catch (err: any) {
+      setCompanyRefreshError(err?.message || 'Failed to refresh company research.');
+    } finally {
+      setRefreshingCompany(false);
+    }
+  };
 
   const handleStartMockForJob = () => {
     startInterview({
@@ -288,18 +333,15 @@ export default function JobPrepareKitPage() {
           </div>
         )}
 
-        {tab === 'company' && (
-          <div className="space-y-3">
-            <p className="text-xs text-amber-700 dark:text-amber-300 font-semibold">
-              {kit.companyPrep.note}
-            </p>
-            <h3 className="text-xs font-extrabold uppercase text-slate-500">Questions to Ask the Interviewer</h3>
-            <ul className="space-y-2 list-disc pl-5 text-xs text-slate-700 dark:text-slate-300">
-              {kit.companyPrep.questionsToAsk.map((q: string, i: number) => (
-                <li key={i}>{q}</li>
-              ))}
-            </ul>
-          </div>
+        {tab === 'company' && kit?.companyPrep && (
+          <CompanyPrepTab
+            snapshot={snapshot}
+            companyPrep={kit.companyPrep}
+            refreshing={refreshingCompany}
+            refreshError={companyRefreshError}
+            onRefreshResearch={handleRefreshCompanyResearch}
+            onStartMockInterview={handleStartMockForJob}
+          />
         )}
 
         {tab === 'study' && (

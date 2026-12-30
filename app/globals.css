@@ -586,3 +586,39 @@ html.dark .shadow-xl {
 }
 
 
+
+/* Keep Auth Cards Crisp White even when Dark Mode is enabled */
+html.dark .auth-light-card,
+html.dark .auth-light-card.bg-white {
+  background-color: #ffffff !important;
+  border-color: #e2e8f0 !important;
+  color: #0f172a !important;
+}
+html.dark .auth-light-card .bg-white {
+  background-color: #ffffff !important;
+}
+html.dark .auth-light-card .bg-slate-50 {
+  background-color: #f8fafc !important;
+}
+html.dark .auth-light-card .bg-slate-100 {
+  background-color: #f1f5f9 !important;
+}
+html.dark .auth-light-card .border-slate-200 {
+  border-color: #e2e8f0 !important;
+}
+html.dark .auth-light-card .text-slate-900,
+html.dark .auth-light-card .text-slate-800 {
+  color: #0f172a !important;
+}
+html.dark .auth-light-card .text-slate-700,
+html.dark .auth-light-card .text-slate-600 {
+  color: #334155 !important;
+}
+html.dark .auth-light-card .text-slate-500 {
+  color: #64748b !important;
+}
+html.dark .auth-light-card input {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border-color: #e2e8f0 !important;
+}

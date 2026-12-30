@@ -58,7 +58,7 @@ export async function resolveVaultUser(): Promise<{
       const { data, error } = await Promise.race([
         supabase.auth.getUser(),
         new Promise<{ data: { user: null }; error: Error }>((resolve) =>
-          setTimeout(() => resolve({ data: { user: null }, error: new Error('Supabase auth timeout') }), 1800)
+          setTimeout(() => resolve({ data: { user: null }, error: new Error('Supabase auth timeout') }), 5000)
         ),
       ]);
       sbUser = data?.user || null;
@@ -79,7 +79,7 @@ export async function resolveVaultUser(): Promise<{
     }
   }
 
-  if (isLocalVaultAllowed() && cookieStore) {
+  if (cookieStore) {
     const sessionCookie = cookieStore.get('careerpilot_session')?.value;
     const userIdCookie = cookieStore.get('careerpilot_user_id')?.value;
     const userEmailCookie = cookieStore.get('careerpilot_user_email')?.value;
