@@ -2,7 +2,9 @@ import { test, expect } from '@playwright/test';
 
 const ARTIFACT_DIR =
   'C:/Users/kiran/.gemini/antigravity/brain/96b945bd-54de-45b6-9e0e-d6a288224d04';
-const BASE_URL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
+const BASE_URL =
+  (globalThis as unknown as { process?: { env?: Record<string, string | undefined> } }).process
+    ?.env?.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
 
 test.describe('Prepare Application - Company Prep', () => {
   test('renders dynamic Company Prep for GitLab, supports expandable Q&A, and updates for Microsoft', async ({

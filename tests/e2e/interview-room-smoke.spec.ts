@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test';
 
-const BASE_URL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
+const BASE_URL =
+  (globalThis as unknown as { process?: { env?: Record<string, string | undefined> } }).process
+    ?.env?.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
 
 test.describe('Interview Room & Sandbox stability', () => {
   test('opens /interview/room without AbortError and SQL sandbox responds cleanly', async ({
