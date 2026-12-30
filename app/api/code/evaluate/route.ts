@@ -32,7 +32,9 @@ async function runOnJudge0(code: string, language: string, stdin = '') {
   }
 
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 10000);
+  const timer = setTimeout(() => {
+    if (!ctrl.signal.aborted) ctrl.abort('judge0_timeout');
+  }, 10000);
 
   try {
     const res = await fetch(`${baseUrl}/submissions?base64_encoded=false&wait=true`, {

@@ -64,13 +64,15 @@ export async function generatePrismAI(options: AIGenerationOptions): Promise<str
     const gemini = getGeminiClient();
     if (!gemini) return null;
 
-    const candidateModels = [
-      process.env.GEMINI_MODEL,
-      'gemini-3.5-flash',
-      'gemini-3.8-flash',
+    const envModel = process.env.GEMINI_MODEL && process.env.GEMINI_MODEL !== 'gemini-3.8-flash'
+      ? process.env.GEMINI_MODEL
+      : null;
+    const candidateModels = Array.from(new Set([
+      envModel,
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
       'gemini-flash-latest',
-      'gemini-3.5-flash-lite',
-    ].filter(Boolean) as string[];
+    ].filter(Boolean) as string[]));
 
     for (const modelName of candidateModels) {
       try {

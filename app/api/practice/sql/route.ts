@@ -83,14 +83,18 @@ async function executeSQLInSandbox(sql: string, problemId: string): Promise<{
   }
 
   try {
-    // Call Supabase RPC for sandbox SQL execution
+    // Call Supabase RPC for sandbox SQL execution (bounded to 2.5s so simulation takes over smoothly if offline)
     const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
-    // Call the practice SQL sandbox RPC
-    const { data, error } = await supabase.rpc('execute_practice_sql', {
-      p_sql: sql,
-      p_problem_id: problemId,
-    });
+    const { data, error } = await Promise.race([
+      supabase.rpc('execute_practice_sql', {
+        p_sql: sql,
+        p_problem_id: problemId,
+      }),
+      new Promise<{ data: null; error: Error }>((resolve) =>
+        setTimeout(() => resolve({ data: null, error: new Error('SQL RPC timeout') }), 2500)
+      ),
+    ]);
 
     const runtime = Date.now() - start;
 

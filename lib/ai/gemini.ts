@@ -47,10 +47,17 @@ export async function generateText(
     throw new GeminiError("NO_KEY", 500, "GEMINI_API_KEY is not configured on the server");
   }
 
+  const envModel = process.env.GEMINI_MODEL && process.env.GEMINI_MODEL !== "gemini-3.8-flash"
+    ? process.env.GEMINI_MODEL
+    : null;
   const models = Array.from(new Set([
     opts.model,
-    process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite",
-    process.env.GEMINI_FALLBACK_MODEL ?? "gemini-3.5-flash",
+    envModel,
+    "gemini-2.5-flash",
+    process.env.GEMINI_FALLBACK_MODEL && process.env.GEMINI_FALLBACK_MODEL !== "gemini-3.8-flash"
+      ? process.env.GEMINI_FALLBACK_MODEL
+      : null,
+    "gemini-2.5-flash-lite",
   ].filter(Boolean) as string[]));
 
   const configuredTimeoutMs = Number(opts.timeoutMs ?? process.env.GEMINI_TIMEOUT_MS ?? 6500);
@@ -77,7 +84,9 @@ export async function generateText(
       if (remainingMs <= 0) break;
 
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), remainingMs);
+      const timer = setTimeout(() => {
+        if (!ctrl.signal.aborted) ctrl.abort('gemini_timeout');
+      }, remainingMs);
 
       try {
         if (opts.onToken) {
@@ -240,7 +249,7 @@ export async function testGeminiConnection(
     return {
       success: false,
       status: "UNCONFIGURED",
-      model: opts.model || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+      model: opts.model || (process.env.GEMINI_MODEL && process.env.GEMINI_MODEL !== "gemini-3.8-flash" ? process.env.GEMINI_MODEL : "gemini-2.5-flash"),
       response: "",
       latencyMs: 0,
       error: "GEMINI_API_KEY is not configured on the server",
@@ -255,7 +264,7 @@ export async function testGeminiConnection(
     return {
       success: true,
       status: "CONNECTED",
-      model: opts.model || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+      model: opts.model || (process.env.GEMINI_MODEL && process.env.GEMINI_MODEL !== "gemini-3.8-flash" ? process.env.GEMINI_MODEL : "gemini-2.5-flash"),
       response,
       latencyMs: Date.now() - startTime,
       keyConfigured: true,
@@ -264,7 +273,7 @@ export async function testGeminiConnection(
     return {
       success: false,
       status: "ERROR",
-      model: opts.model || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+      model: opts.model || (process.env.GEMINI_MODEL && process.env.GEMINI_MODEL !== "gemini-3.8-flash" ? process.env.GEMINI_MODEL : "gemini-2.5-flash"),
       response: "",
       latencyMs: Date.now() - startTime,
       error: err?.message || "Unknown error",

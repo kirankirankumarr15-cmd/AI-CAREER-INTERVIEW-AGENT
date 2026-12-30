@@ -424,12 +424,15 @@ export default function InterviewRoomPage() {
     const startSession = async () => {
       setFlowState('GENERATING_RESPONSE');
       setSessionError(null);
+      let startTimeout: ReturnType<typeof setTimeout> | null = null;
 
       try {
         // Attempt resume for refresh resilience
         const storedId = typeof window !== 'undefined' ? sessionStorage.getItem(SESSION_KEY) : null;
         if (storedId) {
-          const resumeRes = await fetch(`/api/interview/session?sessionId=${encodeURIComponent(storedId)}`);
+          const resumeRes = await fetch(`/api/interview/session?sessionId=${encodeURIComponent(storedId)}`, {
+            signal: startAbortCtrl.signal,
+          });
           if (resumeRes.ok) {
             const resumeData = await resumeRes.json();
             if (!cancelled && resumeData?.resume?.canResume) {
@@ -464,7 +467,11 @@ export default function InterviewRoomPage() {
         console.info(`[InterviewPerf] First question displayed in ${Math.round(performance.now() - perfStart)}ms`);
 
         // Initialize backend session asynchronously in the background
-        const startTimeout = setTimeout(() => startAbortCtrl.abort(), 8000);
+        startTimeout = setTimeout(() => {
+          if (!startAbortCtrl.signal.aborted) {
+            startAbortCtrl.abort('session_start_timeout');
+          }
+        }, 18000);
         const res = await fetch('/api/interview/start', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -497,7 +504,7 @@ export default function InterviewRoomPage() {
             })),
           }),
         });
-        clearTimeout(startTimeout);
+        if (startTimeout) clearTimeout(startTimeout);
 
         if (!res.ok) {
           console.warn('[InterviewRoom] Background /api/interview/start returned', res.status);
@@ -517,8 +524,21 @@ export default function InterviewRoomPage() {
         setSessionId(data.sessionId);
         if (typeof window !== 'undefined') sessionStorage.setItem(SESSION_KEY, data.sessionId);
         console.info(`[InterviewPerf] Backend session initialized in ${Math.round(performance.now() - perfStart)}ms`);
-      } catch (err) {
-        console.error('[InterviewRoom] Start error, falling back to local session:', err);
+      } catch (err: unknown) {
+        const isAbortOrTimeout =
+          cancelled ||
+          startAbortCtrl.signal.aborted ||
+          err === 'session_start_timeout' ||
+          err === 'effect_cleanup' ||
+          (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError'));
+
+        if (isAbortOrTimeout) {
+          if (cancelled) return;
+          console.warn('[InterviewRoom] Background session start timed out; continuing with local session.');
+        } else {
+          console.warn('[InterviewRoom] Start fallback engaged:', err instanceof Error ? err.message : String(err));
+        }
+
         if (!cancelled) {
           const fallbackId = `local-${Date.now()}`;
           setSessionId(fallbackId);
@@ -536,6 +556,7 @@ export default function InterviewRoomPage() {
           }
         }
       } finally {
+        if (startTimeout) clearTimeout(startTimeout);
         if (!cancelled) setProcessing(false);
       }
     };
@@ -544,7 +565,9 @@ export default function InterviewRoomPage() {
 
     return () => {
       cancelled = true;
-      startAbortCtrl.abort();
+      if (!startAbortCtrl.signal.aborted) {
+        startAbortCtrl.abort('effect_cleanup');
+      }
       if (timerInterval) clearInterval(timerInterval);
       if (silenceTimer) clearTimeout(silenceTimer);
       ttsEngine.stop();
@@ -637,9 +660,12 @@ export default function InterviewRoomPage() {
     }
 
     // 2. Persist & enrich in background without blocking the UI
+    let finishTimeoutId: ReturnType<typeof setTimeout> | null = null;
     try {
       const ctrl = new AbortController();
-      const timeoutId = setTimeout(() => ctrl.abort(), 5000);
+      finishTimeoutId = setTimeout(() => {
+        if (!ctrl.signal.aborted) ctrl.abort('finish_timeout');
+      }, 8000);
       const finishRes = await fetch('/api/interview/finish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -649,7 +675,7 @@ export default function InterviewRoomPage() {
           transcript: history,
         }),
       });
-      clearTimeout(timeoutId);
+      if (finishTimeoutId) clearTimeout(finishTimeoutId);
 
       if (finishRes.ok) {
         const finishData = await finishRes.json();
@@ -666,6 +692,8 @@ export default function InterviewRoomPage() {
       }
     } catch {
       // Instant report is already displayed
+    } finally {
+      if (finishTimeoutId) clearTimeout(finishTimeoutId);
     }
   };
 
@@ -734,7 +762,9 @@ export default function InterviewRoomPage() {
 
     try {
       const controller = new AbortController();
-      timeoutId = setTimeout(() => controller.abort(), 45000);
+      timeoutId = setTimeout(() => {
+        if (!controller.signal.aborted) controller.abort('turn_timeout');
+      }, 45000);
       setFlowState('GENERATING_RESPONSE');
       setStreamedInterviewerDraft('');
       const res = await fetch('/api/interview/turn', {

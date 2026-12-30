@@ -175,40 +175,45 @@ export async function POST(req: Request) {
       console.warn('[InterviewStart] SQLite save warning:', dbErr);
     }
 
-    // 2. Best-effort Supabase sync
+    // 2. Best-effort Supabase sync (bounded to 2s so startSession never stalls)
     try {
       const supabase = await createClient();
-      await supabase.from('interview_sessions').insert({
-        id: sessionId,
-        user_id: userId,
-        target_role: targetRole,
-        interview_type: interviewType,
-        difficulty,
-        interviewer_mode: mode,
-        company_name: companyName,
-        status: 'In Progress',
-        session_mode: sessionMode,
-        panel_config: panelConfig ? JSON.stringify(panelConfig) : null,
-        dialog_state: 'greeting',
-        turn_count: 0,
-        session_metadata: { totalTurns, isFirstTimerMode, experienceLevel, language, answerMode, useResume, storeAudio },
-        role: targetRole,
-        type: interviewType,
-        language,
-        answer_mode: answerMode,
-        use_resume: useResume,
-        job_description: jobDescription || null,
-        store_audio: storeAudio,
-        started_at: startedAt.toISOString(),
-        deadline_at: deadlineAt.toISOString(),
-        duration_seconds: durationSeconds,
-      });
-      await supabase.from('interview_turns').insert({
-        session_id: sessionId,
-        order_no: 1,
-        kind: 'question',
-        text: greeting.questionText,
-      });
+      await Promise.race([
+        (async () => {
+          await supabase.from('interview_sessions').insert({
+            id: sessionId,
+            user_id: userId,
+            target_role: targetRole,
+            interview_type: interviewType,
+            difficulty,
+            interviewer_mode: mode,
+            company_name: companyName,
+            status: 'In Progress',
+            session_mode: sessionMode,
+            panel_config: panelConfig ? JSON.stringify(panelConfig) : null,
+            dialog_state: 'greeting',
+            turn_count: 0,
+            session_metadata: { totalTurns, isFirstTimerMode, experienceLevel, language, answerMode, useResume, storeAudio },
+            role: targetRole,
+            type: interviewType,
+            language,
+            answer_mode: answerMode,
+            use_resume: useResume,
+            job_description: jobDescription || null,
+            store_audio: storeAudio,
+            started_at: startedAt.toISOString(),
+            deadline_at: deadlineAt.toISOString(),
+            duration_seconds: durationSeconds,
+          });
+          await supabase.from('interview_turns').insert({
+            session_id: sessionId,
+            order_no: 1,
+            kind: 'question',
+            text: greeting.questionText,
+          });
+        })(),
+        new Promise((resolve) => setTimeout(resolve, 2000)),
+      ]);
     } catch {
       // Non-blocking fallback
     }
