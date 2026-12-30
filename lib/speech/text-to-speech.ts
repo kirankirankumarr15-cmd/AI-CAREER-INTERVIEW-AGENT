@@ -24,6 +24,7 @@ export class TextToSpeechEngine {
   private activeAudioUrl: string | null = null;
   /** Bumped on every new speak() and stop() so a cancelled utterance cannot start the microphone. */
   private generation = 0;
+  private remoteTtsCooldownUntil = 0;
 
   constructor() {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -90,11 +91,12 @@ export class TextToSpeechEngine {
     onEnd?: () => void,
     opts: TTSOptions = {}
   ) {
-    if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
+    const remoteDisabled = Date.now() < this.remoteTtsCooldownUntil;
+    if (!remoteDisabled && typeof window !== 'undefined' && typeof Audio !== 'undefined') {
       const ctrl = new AbortController();
       const fetchTimer = setTimeout(() => {
         if (!ctrl.signal.aborted) ctrl.abort('tts_timeout');
-      }, 4500);
+      }, 850);
       try {
         const res = await fetch('/api/speech/speak', {
           method: 'POST',
@@ -109,7 +111,9 @@ export class TextToSpeechEngine {
         clearTimeout(fetchTimer);
 
         if (gen !== this.generation) return;
-        if (res.ok) {
+        if (!res.ok) {
+          this.remoteTtsCooldownUntil = Date.now() + 60_000;
+        } else {
           const blob = await res.blob();
           if (gen !== this.generation) return;
           const url = URL.createObjectURL(blob);
@@ -153,6 +157,7 @@ export class TextToSpeechEngine {
         }
       } catch {
         clearTimeout(fetchTimer);
+        this.remoteTtsCooldownUntil = Date.now() + 60_000;
         if (gen !== this.generation) return;
       }
     }
@@ -327,13 +332,13 @@ export class TextToSpeechEngine {
     // Delay slightly, and if voices haven't loaded yet, wait for them.
     const voices = this.synth.getVoices();
     if (voices.length > 0 || this.voices.length > 0) {
-      this.speakTimeout = setTimeout(doSpeak, 60);
+      this.speakTimeout = setTimeout(doSpeak, 15);
     } else {
       let fired = false;
       const fireOnce = () => {
         if (fired) return;
         fired = true;
-        this.speakTimeout = setTimeout(doSpeak, 60);
+        this.speakTimeout = setTimeout(doSpeak, 15);
       };
       const prev = this.synth.onvoiceschanged;
       const synthRef = this.synth;
@@ -342,7 +347,7 @@ export class TextToSpeechEngine {
         if (typeof prev === 'function') prev.call(synthRef, ev);
         fireOnce();
       };
-      this.speakTimeout = setTimeout(fireOnce, 1000); // fallback if voices never load
+      this.speakTimeout = setTimeout(fireOnce, 120); // fast fallback if voices load slowly
     }
   }
 

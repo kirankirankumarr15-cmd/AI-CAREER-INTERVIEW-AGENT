@@ -43,9 +43,14 @@ test.describe('Mira Realistic AI Interviewer Room', () => {
     await textarea.fill(
       'I built a Next.js and PostgreSQL application with rate limiting, server-side caching, and automated Vitest coverage.'
     );
+    const t0 = Date.now();
     await page.getByRole('button', { name: /Submit Answer/i }).click();
 
-    await expect(progressLabel).toContainText('1/8 Answered (12.5%)', { timeout: 25000 });
+    await expect(progressLabel).toContainText('1/8 Answered (12.5%)', { timeout: 2500 });
+    const turnLatencyMs = Date.now() - t0;
+    console.log(`[Measured Turn Latency] ${turnLatencyMs}ms`);
+    expect(turnLatencyMs).toBeLessThan(2000);
+    await expect(page.getByText('Preparing your interview questions...')).toHaveCount(0);
     await videoPanel.scrollIntoViewIfNeeded();
     await page.waitForTimeout(200);
 

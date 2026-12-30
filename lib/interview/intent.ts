@@ -117,41 +117,49 @@ export async function classifyCandidateIntent(params: {
     return { intent: 'NOISE', confidence: 0.98, needs_repeat: true, language: 'en', cleaned_text: cleaned };
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    return classifyIntentFallback(cleaned, params.currentQuestion);
+  // Fast deterministic path (<1ms): clear non-answers or substantial candidate answers skip extra LLM round-trip
+  const heuristic = classifyIntentFallback(cleaned, params.currentQuestion);
+  const wordCount = cleaned.split(/\s+/).filter(Boolean).length;
+  if (heuristic.intent !== 'ANSWER' || wordCount >= 6) {
+    return heuristic;
   }
 
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 5000);
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0, responseMimeType: 'application/json' },
-          }),
-          signal: ctrl.signal,
-        }
-      );
-      clearTimeout(timer);
-      if (!res.ok) continue;
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return heuristic;
+  }
+
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      if (!ctrl.signal.aborted) ctrl.abort('intent_timeout');
+    }, 650);
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0, responseMimeType: 'application/json' },
+        }),
+        signal: ctrl.signal,
+      }
+    );
+    clearTimeout(timer);
+    if (res.ok) {
       const data = await res.json();
       const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
       const parsed = IntentResultSchema.safeParse(JSON.parse(raw));
       if (parsed.success) {
         return { ...parsed.data, cleaned_text: cleaned };
       }
-    } catch {
-      // retry once, then fallback
     }
+  } catch {
+    // fast timeout or offline -> fallback immediately
   }
 
-  return classifyIntentFallback(cleaned, params.currentQuestion);
+  return heuristic;
 }
 
 export function buildAriaSystemPrompt(role: string, company?: string): string {

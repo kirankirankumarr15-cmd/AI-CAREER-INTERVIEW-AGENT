@@ -911,19 +911,32 @@ export default function InterviewRoomPage() {
 
       const data = payload;
       setStreamedInterviewerDraft('');
-      const next: TurnOutput = data.next;
+      const next = data.next as TurnOutput & {
+        nextQuestionText?: string;
+        questionId?: string;
+        isNonAnswer?: boolean;
+      };
       const conv = data.conversation || {};
+      const resolvedNextQuestion = (
+        next?.questionText ||
+        next?.nextQuestionText ||
+        conv.next_question ||
+        lastQuestion ||
+        'Could you elaborate a bit more on your approach?'
+      ).trim();
 
-      // Only record answered vs skipped progress AFTER backend validation succeeds
-      setProgressRecords((prev) => ({
-        ...prev,
-        [currentQKey]: {
-          questionKey: currentQKey,
-          questionIndex: turnIndex,
-          status: isSkipAction ? 'skipped' : 'answered',
-          submittedAt: new Date().toISOString(),
-        },
-      }));
+      // Only record answered vs skipped progress AFTER backend validation of an actual answer/skip
+      if (!next?.isNonAnswer) {
+        setProgressRecords((prev) => ({
+          ...prev,
+          [currentQKey]: {
+            questionKey: currentQKey,
+            questionIndex: turnIndex,
+            status: isSkipAction ? 'skipped' : 'answered',
+            submittedAt: new Date().toISOString(),
+          },
+        }));
+      }
 
       // Update Running Real-time Scorecard from live evaluated answer
       if (data.runningScores) {
@@ -936,23 +949,25 @@ export default function InterviewRoomPage() {
       if (conv.acknowledgment) setLastAcknowledgment(conv.acknowledgment);
       if (conv.feedback) setLastFeedback(conv.feedback);
 
-      const spokenResponse = (conv.spoken_text || [conv.acknowledgment, next.questionText].filter(Boolean).join(' ')).trim();
+      const spokenResponse = (conv.spoken_text || [conv.acknowledgment, resolvedNextQuestion].filter(Boolean).join(' ')).trim();
 
       setConversationHistory((prev) => [
         ...prev,
-        { role: 'ai', text: spokenResponse || next.questionText, category: next.category },
+        { role: 'ai', text: spokenResponse || resolvedNextQuestion, category: next?.category || lastQuestionCategory },
       ]);
-      setTurnIndex(nextTurnIndex);
-      setLastQuestion(next.questionText);
-      setLastQuestionCategory(next.category || 'Technical');
-      setLastQuestionId((next as { questionId?: string }).questionId || next.questionText);
+      if (!next?.isNonAnswer) {
+        setTurnIndex(nextTurnIndex);
+      }
+      setLastQuestion(resolvedNextQuestion);
+      setLastQuestionCategory(next?.category || lastQuestionCategory || 'Technical');
+      setLastQuestionId(next?.questionId || resolvedNextQuestion);
 
-      if (next.isInterviewComplete || conv.conversation_complete) {
-        speakMessage(spokenResponse || next.questionText, 'RESPONDING', () => {
+      if (next?.isInterviewComplete || conv.conversation_complete) {
+        speakMessage(spokenResponse || resolvedNextQuestion, 'RESPONDING', () => {
           finishInterviewSession(updatedHistory);
         });
       } else {
-        speakMessage(spokenResponse || next.questionText, 'RESPONDING');
+        speakMessage(spokenResponse || resolvedNextQuestion, 'RESPONDING');
         scheduleSilenceNudge();
       }
     } catch (err) {

@@ -242,7 +242,8 @@ async function handleInterviewTurn(req: Request, onSpeechDelta?: (delta: string,
         matchCount: 4,
         minSimilarity: 0.4,
         fallbackToUnfiltered: true,
-        timeoutMs: 1800,
+        cacheQueryEmbedding: true,
+        timeoutMs: 120,
       });
       knowledgeSources = rag.results || [];
       knowledgeContext = buildKnowledgeContext(knowledgeSources);
@@ -268,9 +269,23 @@ async function handleInterviewTurn(req: Request, onSpeechDelta?: (delta: string,
           currentQuestion: lastQuestion,
           questionsLeft,
         });
+        const spokenReply = [reply.acknowledgment, reply.nextQuestion].filter(Boolean).join(' ').trim();
+        onSpeechDelta?.(spokenReply, true);
         return NextResponse.json({
+          conversation: {
+            acknowledgment: reply.acknowledgment,
+            answer_analysis: '',
+            score: 0,
+            score_out_of_10: 0,
+            feedback: '',
+            next_question: reply.nextQuestion,
+            difficulty: difficulty.toLowerCase(),
+            conversation_complete: false,
+            spoken_text: spokenReply,
+          },
           next: {
             acknowledgment: reply.acknowledgment,
+            questionText: reply.nextQuestion,
             nextQuestionText: reply.nextQuestion,
             category: lastQuestionCategory,
             currentDifficulty: difficulty,
@@ -301,6 +316,7 @@ async function handleInterviewTurn(req: Request, onSpeechDelta?: (delta: string,
       expectedConcepts: bankQuestion?.expectedConcepts,
       evaluationCriteria: bankQuestion?.evaluationCriteria,
       knowledgeContext,
+      fastMode: true,
     });
     const evaluationLatencyMs = Date.now() - evaluationStartMs;
 
@@ -500,24 +516,26 @@ async function handleInterviewTurn(req: Request, onSpeechDelta?: (delta: string,
     else if (evaluation.isStruggling) mentorMessage = "Try to elaborate more on the exact technical mechanics and architecture.";
     else if (commScore < 70) mentorMessage = "Good points. Focus on speaking with steady cadence and fewer pauses.";
 
-    // 6. Best effort Supabase sync
+    // 6. Non-blocking Supabase sync so turn latency stays sub-second
     const supabasePersistenceStartMs = Date.now();
-    try {
-      const supabase = await createClient();
-      await supabase.from('interview_turn_events').insert({
-        session_id: sessionId,
-        user_id: userId,
-        turn_index: turnIndex + 1,
-        event_type: 'answer_received',
-        event_data: {
-          answerWordCount: studentAnswer.split(/\s+/).length,
-          adaptiveLevel: adaptiveResult.currentDifficulty,
-          overallScore: evaluation.overallScore,
-        },
-        latency_ms: Date.now() - startMs,
-      }).abortSignal(AbortSignal.timeout(1000));
-    } catch {}
-    const supabaseEventPersistenceMs = Date.now() - supabasePersistenceStartMs;
+    void (async () => {
+      try {
+        const supabase = await createClient();
+        await supabase.from('interview_turn_events').insert({
+          session_id: sessionId,
+          user_id: userId,
+          turn_index: turnIndex + 1,
+          event_type: 'answer_received',
+          event_data: {
+            answerWordCount: studentAnswer.split(/\s+/).length,
+            adaptiveLevel: adaptiveResult.currentDifficulty,
+            overallScore: evaluation.overallScore,
+          },
+          latency_ms: Date.now() - startMs,
+        }).abortSignal(AbortSignal.timeout(1000));
+      } catch {}
+    })();
+    const supabaseEventPersistenceMs = 0;
     const databasePersistenceMs = sqlitePersistenceMs + supabaseEventPersistenceMs;
 
     const topicSummary = getTopicPerformanceSummary(userId, sessionId);
@@ -576,36 +594,38 @@ async function handleInterviewTurn(req: Request, onSpeechDelta?: (delta: string,
         ? computeVoiceMetrics(parsed.data.studentAnswer, parsed.data.voiceDurationSec, parsed.data.longPauses)
         : undefined;
 
-    // Best-effort Supabase interview_turns persistence
-    try {
-      const supabase = await createClient();
-      const baseOrder = turnIndex * 2 + 2;
-      await supabase.from('interview_turns').insert([
-        {
-          session_id: sessionId,
-          order_no: baseOrder,
-          kind: 'answer',
-          text: parsed.data.skipped ? '[Skipped]' : parsed.data.studentAnswer,
-          scores: evaluation,
-          feedback: {
-            acknowledgment: adaptiveResult.acknowledgment,
-            answerAnalysis: adaptiveResult.answerAnalysis,
-            feedback: adaptiveResult.feedback,
-            voiceMetrics,
+    // Non-blocking Supabase interview_turns persistence
+    void (async () => {
+      try {
+        const supabase = await createClient();
+        const baseOrder = turnIndex * 2 + 2;
+        await supabase.from('interview_turns').insert([
+          {
+            session_id: sessionId,
+            order_no: baseOrder,
+            kind: 'answer',
+            text: parsed.data.skipped ? '[Skipped]' : parsed.data.studentAnswer,
+            scores: evaluation,
+            feedback: {
+              acknowledgment: adaptiveResult.acknowledgment,
+              answerAnalysis: adaptiveResult.answerAnalysis,
+              feedback: adaptiveResult.feedback,
+              voiceMetrics,
+            },
           },
-        },
-        ...(adaptiveResult.nextQuestionText && !adaptiveResult.isInterviewComplete
-          ? [
-              {
-                session_id: sessionId,
-                order_no: baseOrder + 1,
-                kind: adaptiveResult.category?.toLowerCase().includes('follow') ? 'followup' : 'question',
-                text: adaptiveResult.nextQuestionText,
-              },
-            ]
-          : []),
-      ]);
-    } catch {}
+          ...(adaptiveResult.nextQuestionText && !adaptiveResult.isInterviewComplete
+            ? [
+                {
+                  session_id: sessionId,
+                  order_no: baseOrder + 1,
+                  kind: adaptiveResult.category?.toLowerCase().includes('follow') ? 'followup' : 'question',
+                  text: adaptiveResult.nextQuestionText,
+                },
+              ]
+            : []),
+        ]).abortSignal(AbortSignal.timeout(1200));
+      } catch {}
+    })();
 
     const conversation = {
       acknowledgment: adaptiveResult.acknowledgment,

@@ -128,21 +128,27 @@ Rules:
 
 async function callGeminiWithRetry(
   prompt: string,
-  timeoutMs: number = 6000,
+  timeoutMs: number = 850,
   onToken?: (token: string) => void
 ): Promise<string | null> {
   try {
+    const model =
+      process.env.GEMINI_MODEL &&
+      process.env.GEMINI_MODEL !== 'gemini-3.8-flash' &&
+      process.env.GEMINI_MODEL !== 'gemini-3.5-flash'
+        ? process.env.GEMINI_MODEL
+        : 'gemini-2.5-flash-lite';
     const text = await generateText(prompt, {
-      model: process.env.GEMINI_MODEL && process.env.GEMINI_MODEL !== 'gemini-3.8-flash' ? process.env.GEMINI_MODEL : 'gemini-3.5-flash',
-      temperature: 0.5,
-      maxOutputTokens: 900,
+      model,
+      temperature: 0.45,
+      maxOutputTokens: 550,
       timeoutMs,
       onToken,
     });
     return text && text.trim().length > 0 ? text.trim() : null;
   } catch (error) {
     console.warn(
-      '[InterviewIntelligence] Gemini generation unavailable; using local fallback.',
+      '[InterviewIntelligence] Gemini fast fallback engaged:',
       error instanceof Error ? error.message : error
     );
     return null;
@@ -205,6 +211,7 @@ export async function evaluateAnswerIntelligently(params: {
   expectedConcepts?: string[];
   evaluationCriteria?: Partial<InterviewBankQuestion['evaluationCriteria']>;
   knowledgeContext?: string;
+  fastMode?: boolean;
 }): Promise<DetailedEvaluation> {
   const {
     questionText,
@@ -286,28 +293,30 @@ Return ONLY a valid JSON object matching this schema:
 }
 `;
 
-  try {
-    const rawJSON = await callGeminiWithRetry(prompt, 3500);
-    if (rawJSON) {
-      const clean = rawJSON.replace(/```json/gi, '').replace(/```/g, '').trim();
-      const parsed = JSON.parse(clean);
-      const validated = DetailedEvaluationSchema.safeParse(parsed);
-      if (validated.success) {
-        const evaluation = validated.data;
-        return {
-          ...evaluation,
-          assessment: classifyEvaluation(
-            evaluation.technicalAccuracy,
-            evaluation.completeness,
-            evaluation.relevance,
-            expectedConcepts.length > 0 ? evaluation.conceptsIdentified.length / expectedConcepts.length : undefined
-          ),
-          evaluationMethod: 'model',
-        };
+  if (!params.fastMode) {
+    try {
+      const rawJSON = await callGeminiWithRetry(prompt, 1200);
+      if (rawJSON) {
+        const clean = rawJSON.replace(/```json/gi, '').replace(/```/g, '').trim();
+        const parsed = JSON.parse(clean);
+        const validated = DetailedEvaluationSchema.safeParse(parsed);
+        if (validated.success) {
+          const evaluation = validated.data;
+          return {
+            ...evaluation,
+            assessment: classifyEvaluation(
+              evaluation.technicalAccuracy,
+              evaluation.completeness,
+              evaluation.relevance,
+              expectedConcepts.length > 0 ? evaluation.conceptsIdentified.length / expectedConcepts.length : undefined
+            ),
+            evaluationMethod: 'model',
+          };
+        }
       }
+    } catch (err) {
+      console.warn('[InterviewIntelligence] LLM eval fallback engaged:', err);
     }
-  } catch (err) {
-    console.warn('[InterviewIntelligence] LLM eval fallback engaged:', err);
   }
 
   // 3. Transparent fallback weighs evidence, reasoning, structure, and application.
@@ -633,7 +642,7 @@ Rules:
           }
         }
       : undefined;
-    const raw = await callGeminiWithRetry(followUpPrompt, 4000, onToken);
+    const raw = await callGeminiWithRetry(followUpPrompt, 800, onToken);
     if (raw) {
       const clean = raw.replace(/```json/gi, '').replace(/```/g, '').trim();
       const parsed = JSON.parse(clean);
