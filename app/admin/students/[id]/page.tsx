@@ -1,8 +1,9 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
+import { useRealtimeSync } from '@/lib/realtime/useRealtimeSync';
 import {
   Users,
   ArrowLeft,
@@ -27,22 +28,35 @@ export default function StudentDetailPage() {
   const [student, setStudent] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    async function loadData() {
-      try {
-        const res = await fetch(`/api/admin/students/${studentId}`);
-        if (res.ok) {
-          const data = await res.json();
-          setStudent(data.student);
-        }
-      } catch {
-        // Handled
-      } finally {
-        setLoading(false);
+  const loadData = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/admin/students/${studentId}`, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setStudent(data.student);
       }
+    } catch {
+      // Handled
+    } finally {
+      setLoading(false);
     }
-    loadData();
   }, [studentId]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  useRealtimeSync({
+    channelKey: `admin-student-${studentId}`,
+    tables: ['profiles', 'projects', 'weekly_assignments', 'skills', 'certifications', 'user_sessions'],
+    topics: ['all'],
+    onSync: loadData,
+    fallbackIntervalMs: 2000,
+    debounceMs: 250,
+  });
 
   if (loading) {
     return (
@@ -101,6 +115,15 @@ export default function StudentDetailPage() {
                 <h1 className="text-xl font-black text-slate-900">{s.fullName}</h1>
                 <span className="px-2 py-0.5 rounded text-[10px] font-black bg-emerald-50 text-emerald-800 border border-emerald-200">
                   Profile Verified
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded text-[10px] font-black border ${
+                    s.liveStatus === 'ONLINE'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                  }`}
+                >
+                  {s.liveStatus === 'ONLINE' ? `ONLINE • ${s.currentModule || 'Dashboard'}` : 'OFFLINE'}
                 </span>
               </div>
               <p className="text-xs text-slate-500 font-medium mt-0.5">
@@ -180,7 +203,9 @@ export default function StudentDetailPage() {
               Verified Technical Skills
             </h3>
             <div className="flex flex-wrap gap-2">
-              {s.skills?.map((skill: string) => (
+              {(s.skills || []).length === 0 ? (
+                <span className="text-xs text-slate-500">No skills recorded yet.</span>
+              ) : (s.skills || []).map((skill: string) => (
                 <span
                   key={skill}
                   className="px-3 py-1 rounded-xl text-xs font-bold bg-slate-50 text-slate-800 border border-slate-200"
@@ -189,6 +214,100 @@ export default function StudentDetailPage() {
                 </span>
               ))}
             </div>
+          </div>
+
+          {/* Projects */}
+          <div className="card p-6 rounded-2xl border border-slate-200 bg-white space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 flex items-center gap-1.5">
+                <Layers className="h-4 w-4 text-violet-600" /> Student Projects ({(s.projects || []).length})
+              </h3>
+            </div>
+            {(s.projects || []).length === 0 ? (
+              <p className="text-xs text-slate-500">No projects added yet.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {(s.projects || []).map((proj: any) => (
+                  <div key={proj.id} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-slate-900">{proj.title}</span>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-600">
+                        {proj.verificationStatus || 'Unverified'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600">{proj.description}</p>
+                    {Array.isArray(proj.techStack) && proj.techStack.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-1">
+                        {proj.techStack.map((t: string) => (
+                          <span key={t} className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-bold">
+                            {t}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Weekly Assignments */}
+          <div className="card p-6 rounded-2xl border border-slate-200 bg-white space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 flex items-center gap-1.5">
+                <BookOpen className="h-4 w-4 text-amber-600" /> Weekly Assignments ({s.assignmentProgress?.completed ?? 0}/{s.assignmentProgress?.total ?? 0} Completed)
+              </h3>
+            </div>
+            {(s.weeklyAssignments || []).length === 0 ? (
+              <p className="text-xs text-slate-500">No weekly assignments recorded yet.</p>
+            ) : (
+              <div className="space-y-2">
+                {(s.weeklyAssignments || []).map((a: any) => (
+                  <div key={a.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">Week {a.weekNumber}: {a.title}</div>
+                      {a.description && <p className="text-[11px] text-slate-500">{a.description}</p>}
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                        a.status === 'completed'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : a.status === 'in_progress'
+                          ? 'bg-amber-100 text-amber-700'
+                          : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {a.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Achievements & Certifications */}
+          <div className="card p-6 rounded-2xl border border-slate-200 bg-white space-y-3">
+            <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 flex items-center gap-1.5">
+              <Award className="h-4 w-4 text-emerald-600" /> Achievements &amp; Certifications
+            </h3>
+            {(s.achievements || []).length === 0 && (s.certifications || []).length === 0 ? (
+              <p className="text-xs text-slate-500">No achievements or certifications recorded yet.</p>
+            ) : (
+              <div className="space-y-2">
+                {(s.achievements || []).map((ach: any) => (
+                  <div key={ach.id} className="p-3 rounded-xl bg-emerald-50/50 border border-emerald-200 text-xs">
+                    <div className="font-bold text-slate-900">{ach.title}</div>
+                    {ach.issuer && <div className="text-[11px] text-slate-500">{ach.issuer}</div>}
+                  </div>
+                ))}
+                {(s.certifications || []).map((cert: any) => (
+                  <div key={cert.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                    <div className="font-bold text-slate-900">{cert.name}</div>
+                    <div className="text-[11px] text-slate-500">{cert.issuer}</div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>

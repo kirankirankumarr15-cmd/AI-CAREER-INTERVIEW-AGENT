@@ -7,6 +7,7 @@ export const ADMIN_ROLES = [
   'super_admin',
   'institution_admin',
   'tpo',
+  'dpo',
   'department_coordinator',
   'faculty',
   'student',

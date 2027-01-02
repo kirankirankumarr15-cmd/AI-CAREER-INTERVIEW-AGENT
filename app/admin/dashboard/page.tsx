@@ -19,6 +19,8 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import type { AdminDashboardResponse, AdminFilters } from '@/lib/admin/types';
+import { LiveUserActivityCard } from '@/components/admin/LiveUserActivityCard';
+import { useRealtimeSync } from '@/lib/realtime/useRealtimeSync';
 
 interface PracticeDashboardData {
   dataSource: 'local' | 'supabase';
@@ -106,11 +108,29 @@ export default function AdminDashboardPage() {
 
   useEffect(() => {
     fetchPracticeData();
-    const interval = setInterval(() => {
-      fetchPracticeData();
-    }, 70_000);
-    return () => clearInterval(interval);
   }, [fetchPracticeData]);
+
+  const syncAllAdminData = useCallback(async () => {
+    await Promise.all([fetchDashboard(), fetchPracticeData()]);
+  }, [fetchDashboard, fetchPracticeData]);
+
+  const { realtimeConnected } = useRealtimeSync({
+    channelKey: 'admin-dashboard',
+    tables: [
+      'profiles',
+      'projects',
+      'weekly_assignments',
+      'skills',
+      'certifications',
+      'user_sessions',
+      'assessment_attempts',
+      'interview_sessions',
+    ],
+    topics: ['all'],
+    onSync: syncAllAdminData,
+    fallbackIntervalMs: 3000,
+    debounceMs: 350,
+  });
 
   if (loading && !data && !practiceData) {
     return (
@@ -231,6 +251,8 @@ export default function AdminDashboardPage() {
         </select>
       </div>
 
+      <LiveUserActivityCard title="LIVE USER ACTIVITY" />
+
       <section className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
           <div>
@@ -243,7 +265,7 @@ export default function AdminDashboardPage() {
           <div className="flex items-center gap-2">
             <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              Auto-updates every 70s
+              {realtimeConnected ? 'Realtime Sync Active' : 'Auto-sync Active'}
             </span>
             <button
               type="button"

@@ -9,15 +9,17 @@ import { EASINGS } from '@/lib/motion';
 import { createClient } from '@/utils/supabase/client';
 import { verifyPassword, registerUser } from '@/lib/auth/userStore';
 import { useProfileStore } from '@/store/useProfileStore';
+import { getTabSessionId, markTrackedTabLogin, resetTabSessionId } from '@/lib/realtime/sessionClient';
 
 type Tab = 'HOD' | 'STUDENT';
+type StaffLoginRole = 'faculty' | 'admin' | 'tpo';
 
 export default function LoginPage() {
   const router = useRouter();
   const supabase = createClient();
 
   const [activeTab, setActiveTab] = useState<Tab>('STUDENT');
-  const [staffRole, setStaffRole] = useState<'faculty' | 'admin' | 'tpo'>('faculty');
+  const [staffRole, setStaffRole] = useState<StaffLoginRole>('faculty');
   const [rememberMe, setRememberMe] = useState(true);
   const [facultyConsent, setFacultyConsent] = useState(true);
   const [email, setEmail] = useState('');
@@ -31,7 +33,11 @@ export default function LoginPage() {
       if (remembered) {
         const parsed = JSON.parse(remembered);
         if (parsed.activeTab === 'HOD' || parsed.activeTab === 'STUDENT') setActiveTab(parsed.activeTab);
-        if (parsed.staffRole === 'faculty' || parsed.staffRole === 'admin' || parsed.staffRole === 'tpo') {
+        if (
+          parsed.staffRole === 'faculty' ||
+          parsed.staffRole === 'admin' ||
+          parsed.staffRole === 'tpo'
+        ) {
           setStaffRole(parsed.staffRole);
         }
       }
@@ -66,15 +72,25 @@ export default function LoginPage() {
     } catch {}
   };
 
-  const recordLogin = async (loginEmail?: string) => {
+  const recordLogin = async (loginEmail?: string, currentModule?: string) => {
     try {
-      const key = loginEmail ? `careerpilot_tracked_login_${loginEmail.toLowerCase()}` : '';
+      const sessionId = getTabSessionId();
+      const key = loginEmail ? `careerpilot_tracked_login_${sessionId}_${loginEmail.toLowerCase()}` : '';
       if (key && sessionStorage.getItem(key)) return;
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 1500);
-      const response = await fetch('/api/auth/track-login', { method: 'POST', signal: controller.signal });
+      const timer = setTimeout(() => controller.abort(), 2500);
+      const response = await fetch('/api/auth/track-login', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId, currentModule: currentModule || 'Dashboard' }),
+        signal: controller.signal,
+      });
       clearTimeout(timer);
-      if (response.ok && key) sessionStorage.setItem(key, '1');
+      if (response.ok) {
+        markTrackedTabLogin(sessionId);
+        if (key) sessionStorage.setItem(key, '1');
+      }
       if (!response.ok) console.warn('[Login] Could not sync login activity to the dashboard.');
     } catch (error) {
       console.warn('[Login] Could not sync login activity:', error);
@@ -115,6 +131,13 @@ export default function LoginPage() {
       }
     } catch {}
 
+    // Clear any stale profile cache before authenticating a new session
+    const sessionId = resetTabSessionId();
+    void sessionId;
+    try {
+      localStorage.removeItem('careerpilot-profile-store-v2');
+    } catch {}
+
     // 1. Attempt Server-Side Supabase Authentication
     try {
       const authPromise = supabase.auth.signInWithPassword({
@@ -138,16 +161,30 @@ export default function LoginPage() {
             resolvedRole = staff.role || staffRole;
             resolvedName = staff.fullName || resolvedName;
           }
-          setSessionCookies(u?.id, u?.email, resolvedRole, resolvedName);
-          await recordLogin(cleanEmail);
-          router.push('/admin/dashboard');
+          const finalRole = staffRole === 'tpo' ? 'tpo' : resolvedRole;
+          setSessionCookies(u?.id, u?.email, finalRole, resolvedName);
+          useProfileStore.getState().resetForUserSwitch({
+            id: u?.id || '',
+            email: cleanEmail,
+            fullName: resolvedName || cleanEmail.split('@')[0],
+            role: (finalRole === 'faculty' ? 'faculty' : finalRole === 'admin' ? 'admin' : 'tpo') as any,
+          });
+          const dest = finalRole === 'tpo' ? '/tpo/dashboard' : finalRole === 'faculty' ? '/faculty' : '/admin/dashboard';
+          await recordLogin(cleanEmail, finalRole === 'tpo' ? 'TPO Dashboard' : finalRole === 'faculty' ? 'Faculty Live Monitor' : 'Admin Dashboard');
+          router.push(getRedirectDestination(dest));
           return;
         }
         try {
           const se: string[] = JSON.parse(localStorage.getItem('careerpilot_student_emails') || '[]');
           if (!se.includes(lowerEmail)) localStorage.setItem('careerpilot_student_emails', JSON.stringify([...se, lowerEmail]));
         } catch {}
-        await recordLogin(cleanEmail);
+        useProfileStore.getState().resetForUserSwitch({
+          id: u?.id || '',
+          email: cleanEmail,
+          fullName: u?.user_metadata?.full_name || cleanEmail.split('@')[0],
+          role: 'student',
+        });
+        await recordLogin(cleanEmail, 'Dashboard');
         router.push(getRedirectDestination('/dashboard'));
         return;
       }
@@ -168,6 +205,7 @@ export default function LoginPage() {
       const isInstitutionalStaff =
         cleanEmail.toLowerCase() === 'hod@pesitm.edu.in' ||
         cleanEmail.toLowerCase() === 'admin@pesitm.edu.in' ||
+        cleanEmail.toLowerCase() === 'tpo@pesitm.edu.in' ||
         staffEmails.includes(cleanEmail.toLowerCase()) ||
         activeTab === 'HOD';
       const userRole = activeTab === 'HOD' && isInstitutionalStaff ? staffRole : 'student';
@@ -180,10 +218,11 @@ export default function LoginPage() {
         ...verification.user,
         role: userRole,
       }));
-      useProfileStore.getState().updateProfile({
+      useProfileStore.getState().resetForUserSwitch({
+        id: verification.user.id,
         email: verification.user.email,
         fullName: verification.user.fullName,
-        role: (userRole === 'faculty' ? 'tpo' : userRole) as any,
+        role: userRole as any,
       });
       if (userRole === 'student') {
         try {
@@ -191,8 +230,9 @@ export default function LoginPage() {
           if (!se.includes(lowerEmail)) localStorage.setItem('careerpilot_student_emails', JSON.stringify([...se, lowerEmail]));
         } catch {}
       }
-      await recordLogin(cleanEmail);
-      router.push(getRedirectDestination(isInstitutionalStaff ? '/admin/dashboard' : '/dashboard'));
+      const staffDest = userRole === 'tpo' ? '/tpo/dashboard' : userRole === 'faculty' ? '/faculty' : '/admin/dashboard';
+      await recordLogin(cleanEmail, isInstitutionalStaff ? (userRole === 'tpo' ? 'TPO Dashboard' : userRole === 'faculty' ? 'Faculty Live Monitor' : 'Admin Dashboard') : 'Dashboard');
+      router.push(getRedirectDestination(isInstitutionalStaff ? staffDest : '/dashboard'));
       return;
     }
 
@@ -222,12 +262,13 @@ export default function LoginPage() {
         ...reg.user,
         role: 'student',
       }));
-      useProfileStore.getState().updateProfile({
+      useProfileStore.getState().resetForUserSwitch({
+        id: reg.user?.id || '',
         email: cleanEmail,
-        fullName: cleanEmail.split('@')[0],
+        fullName: reg.user?.fullName || cleanEmail.split('@')[0],
         role: 'student',
       });
-      await recordLogin();
+      await recordLogin(cleanEmail, 'Dashboard');
       router.push(getRedirectDestination('/dashboard'));
       return;
     }

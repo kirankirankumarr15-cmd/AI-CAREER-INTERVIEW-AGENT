@@ -15,6 +15,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import type { CohortStudent } from '@/lib/admin/types';
+import { useRealtimeSync } from '@/lib/realtime/useRealtimeSync';
 
 export default function AdminStudentsPage() {
   const [students, setStudents] = useState<CohortStudent[]>([]);
@@ -30,13 +31,16 @@ export default function AdminStudentsPage() {
       if (selectedDept) q.set('departmentId', selectedDept);
       if (selectedStatus !== 'all') q.set('filter', selectedStatus);
 
-      const res = await fetch(`/api/admin/students?${q.toString()}`);
+      const res = await fetch(`/api/admin/students?${q.toString()}`, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
       if (res.ok) {
         const data = await res.json();
         setStudents(data.students || []);
       }
     } catch {
-      // Handled in demo
+      // Errors leave existing rows untouched cleanly
     } finally {
       setLoading(false);
     }
@@ -46,74 +50,16 @@ export default function AdminStudentsPage() {
     fetchStudents();
   }, [fetchStudents]);
 
-  // Fallback demo students if DB is empty / offline
-  const displayStudents = students.length > 0 ? students : [
-    {
-      studentId: 'PES1UG22CS101',
-      fullName: 'Aarav Sharma',
-      email: 'aarav.cs22@pesitm.edu.in',
-      department: 'Computer Science & Engineering',
-      batch: '2026 Batch',
-      graduationYear: 2026,
-      cgpa: 8.85,
-      profileCompletion: 90,
-      readiness: { score: 82.5, category: 'highly_prepared', coverage: 85 },
-      hasConsent: true,
-      flags: [],
-    },
-    {
-      studentId: 'PES1UG22CS102',
-      fullName: 'Ananya Rao',
-      email: 'ananya.cs22@pesitm.edu.in',
-      department: 'Computer Science & Engineering',
-      batch: '2026 Batch',
-      graduationYear: 2026,
-      cgpa: 9.12,
-      profileCompletion: 95,
-      readiness: { score: 88.0, category: 'highly_prepared', coverage: 90 },
-      hasConsent: true,
-      flags: [],
-    },
-    {
-      studentId: 'PES1UG22IS045',
-      fullName: 'Bhavana Gowda',
-      email: 'bhavana.is22@pesitm.edu.in',
-      department: 'Information Science & Engineering',
-      batch: '2026 Batch',
-      graduationYear: 2026,
-      cgpa: 7.64,
-      profileCompletion: 80,
-      readiness: { score: 68.4, category: 'moderately_prepared', coverage: 70 },
-      hasConsent: true,
-      flags: [],
-    },
-    {
-      studentId: 'PES1UG22EC032',
-      fullName: 'Chetan Kumar',
-      email: 'chetan.ec22@pesitm.edu.in',
-      department: 'Electronics & Communication',
-      batch: '2026 Batch',
-      graduationYear: 2026,
-      cgpa: 6.95,
-      profileCompletion: 60,
-      readiness: { score: 54.0, category: 'needs_improvement', coverage: 60 },
-      hasConsent: true,
-      flags: ['needs_preparation'],
-    },
-    {
-      studentId: 'PES1UG22AI014',
-      fullName: 'Divya Hegde',
-      email: 'divya.ai22@pesitm.edu.in',
-      department: 'AI & Machine Learning',
-      batch: '2026 Batch',
-      graduationYear: 2026,
-      cgpa: 8.45,
-      profileCompletion: 85,
-      readiness: { score: 79.0, category: 'highly_prepared', coverage: 80 },
-      hasConsent: true,
-      flags: [],
-    },
-  ];
+  useRealtimeSync({
+    channelKey: 'admin-students-roster',
+    tables: ['profiles', 'projects', 'weekly_assignments', 'skills', 'certifications'],
+    topics: ['all'],
+    onSync: fetchStudents,
+    fallbackIntervalMs: 2500,
+    debounceMs: 300,
+  });
+
+  const displayStudents = students;
 
   const filtered = displayStudents.filter((s: any) => {
     const q = searchQuery.toLowerCase();
@@ -202,24 +148,32 @@ export default function AdminStudentsPage() {
                 <th className="py-3.5 px-4">Student ID / USN</th>
                 <th className="py-3.5 px-4">Department & Batch</th>
                 <th className="py-3.5 px-4">Profile Verified</th>
+                <th className="py-3.5 px-4">Projects / Tasks</th>
                 <th className="py-3.5 px-4">Readiness Score</th>
                 <th className="py-3.5 px-4">DPDP Consent</th>
                 <th className="py-3.5 px-4 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700">
-              {filtered.map((s: any, idx: number) => {
-                const readyScore = s.readiness?.score || 70;
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="py-10 text-center text-xs text-slate-500">
+                    {loading ? 'Loading student cohort...' : 'No matching students found in database.'}
+                  </td>
+                </tr>
+              ) : filtered.map((s: any, idx: number) => {
+                const readyScore = s.readiness?.score ?? s.readinessScore ?? 70;
+                const detailId = s.id || s.studentId;
                 return (
-                  <tr key={idx} className="hover:bg-slate-50/50 transition-colors">
+                  <tr key={detailId || idx} className="hover:bg-slate-50/50 transition-colors">
                     <td className="py-3.5 px-4 font-bold text-slate-900">
                       <div>{s.fullName}</div>
                       <span className="text-[11px] font-normal text-slate-400">{s.email}</span>
                     </td>
-                    <td className="py-3.5 px-4 font-mono font-bold text-slate-600">{s.studentId}</td>
+                    <td className="py-3.5 px-4 font-mono font-bold text-slate-600">{s.studentIdNumber || s.studentId || '—'}</td>
                     <td className="py-3.5 px-4">
-                      <div className="font-medium text-slate-800">{s.department}</div>
-                      <span className="text-[10px] text-slate-400">{s.batch}</span>
+                      <div className="font-medium text-slate-800">{s.department || '—'}</div>
+                      <span className="text-[10px] text-slate-400">{s.batch || '—'}</span>
                     </td>
                     <td className="py-3.5 px-4">
                       <div className="flex items-center gap-1.5">
@@ -231,6 +185,13 @@ export default function AdminStudentsPage() {
                           />
                         </div>
                       </div>
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <span className="font-bold text-violet-700">{s.projectsCount ?? 0} proj</span>
+                      <span className="text-slate-300 mx-1">•</span>
+                      <span className="font-bold text-amber-700">
+                        {s.assignmentsCompleted ?? 0}/{s.assignmentsTotal ?? 0} tasks
+                      </span>
                     </td>
                     <td className="py-3.5 px-4">
                       <span
@@ -252,7 +213,7 @@ export default function AdminStudentsPage() {
                     </td>
                     <td className="py-3.5 px-4 text-right">
                       <Link
-                        href={`/admin/students/${s.studentId || 'sample'}`}
+                        href={`/admin/students/${detailId}`}
                         className="text-xs font-bold text-blue-600 hover:underline inline-flex items-center gap-1"
                       >
                         <span>Profile</span>

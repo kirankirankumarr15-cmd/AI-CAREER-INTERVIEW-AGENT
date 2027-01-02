@@ -4,6 +4,7 @@ import { logAdminAudit } from '@/lib/admin/audit';
 import { loadCohort } from '@/lib/admin/cohort';
 import { requireAdminPermission, resolveDepartmentScope, scopeDenied } from '@/lib/admin/context';
 import { loadFilterOptions, parseAdminFilters } from '@/lib/admin/filters';
+import { listLocalStudentSnapshots } from '@/lib/realtime/localStudentData';
 import type { CohortStudent } from '@/lib/admin/types';
 
 export const dynamic = 'force-dynamic';
@@ -39,10 +40,61 @@ export async function GET(request: NextRequest) {
     loadFilterOptions(client, context.organizationId, scopeDept),
   ]);
 
+  const localSnapshots = listLocalStudentSnapshots();
+  const localById = new Map(localSnapshots.map((s) => [s.id, s]));
+  const localByEmail = new Map(localSnapshots.filter((s) => s.email).map((s) => [s.email.toLowerCase(), s]));
+
   if (cohort.dataSource === 'unavailable') {
+    const localRows = localSnapshots.map((s) => {
+      const completed = s.assignments.filter((a) => a.status === 'completed').length;
+      return {
+        id: s.id,
+        fullName: s.fullName,
+        email: s.email,
+        studentId: s.id.slice(0, 12),
+        studentIdNumber: null,
+        department: s.branch,
+        departmentId: null,
+        batch: '2026 Batch',
+        course: 'B.E.',
+        graduationYear: 2026,
+        cgpa: s.cgpa,
+        targetRole: s.targetRole,
+        profileCompletion: s.profileCompletion,
+        verificationStatus: 'Unverified',
+        assessmentCount: 0,
+        avgAssessmentScore: null,
+        interviewCount: 0,
+        readinessScore: 65,
+        readiness: { score: 65, category: 'moderately_prepared', coverage: 60 },
+        lastActivityAt: s.updatedAt,
+        hasConsent: true,
+        flags: [],
+        isActive: true,
+        projectsCount: s.projects.length,
+        assignmentsTotal: s.assignments.length,
+        assignmentsCompleted: completed,
+        achievementsCount: s.achievements.length,
+      };
+    });
+
+    const search = (filters.search || '').toLowerCase().trim();
+    const filteredLocal = localRows.filter((s) =>
+      !search ||
+      s.fullName.toLowerCase().includes(search) ||
+      s.email.toLowerCase().includes(search) ||
+      s.department.toLowerCase().includes(search)
+    );
+
     return NextResponse.json(
-      { dataSource: 'unavailable', error: cohort.error, warnings: cohort.warnings, students: [], total: 0 },
-      { status: 200 }
+      {
+        dataSource: localRows.length > 0 ? 'local' : 'unavailable',
+        error: localRows.length > 0 ? undefined : cohort.error,
+        warnings: cohort.warnings,
+        students: filteredLocal,
+        total: filteredLocal.length,
+      },
+      { status: 200, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 
@@ -99,44 +151,104 @@ export async function GET(request: NextRequest) {
     metadata: { filter, page, pageSize, total, search: search || null },
   }, client);
 
-  return NextResponse.json({
-    dataSource: 'live',
-    generatedAt: new Date().toISOString(),
-    filters,
-    filterOptions,
-    students: paginated.map((student) => ({
+  const existingIds = new Set(cohort.students.map((s) => s.id));
+  const extraLocal = localSnapshots.filter((ls) => !existingIds.has(ls.id) && (!scopeDept || ls.branch.toLowerCase().includes(scopeDept.toLowerCase())));
+
+  const mappedPaginated = paginated.map((student) => {
+    const ls = localById.get(student.id) || (student.email ? localByEmail.get(student.email.toLowerCase()) : undefined);
+    const completed = ls ? ls.assignments.filter((a) => a.status === 'completed').length : 0;
+    return {
       id: student.id,
-      fullName: student.fullName,
+      fullName: ls?.fullName || student.fullName,
       email: student.email,
+      studentId: student.studentIdNumber || student.id.slice(0, 12),
       studentIdNumber: student.studentIdNumber,
-      department: student.departmentName,
+      department: ls?.branch || student.departmentName,
       departmentId: student.departmentId,
       batch: student.batchName,
       course: student.course,
       graduationYear: student.graduationYear,
-      targetRole: student.targetRole,
-      profileCompletion: student.profileCompletion,
+      cgpa: ls?.cgpa ?? student.cgpa,
+      targetRole: ls?.targetRole || student.targetRole,
+      profileCompletion: ls?.profileCompletion ?? student.profileCompletion,
       verificationStatus: student.verificationStatus,
       assessmentCount: student.assessmentCount,
       avgAssessmentScore: student.avgAssessmentScore,
       interviewCount: student.interviewCount,
       readinessScore: student.readiness.score,
+      readiness: student.readiness,
       readinessCoverage: student.readiness.coverage,
       readinessCategory: student.readiness.category,
-      lastActivityAt: student.lastActivityAt,
+      lastActivityAt: ls?.updatedAt || student.lastActivityAt,
       hasConsent: student.hasConsent,
       flags: student.flags,
       isActive: student.isActive,
-    })),
-    pendingRoster,
-    total,
-    page,
-    pageSize,
-    scope: {
-      role: context.role,
-      departmentId: scopeDept || null,
-      consentRequired: cohort.settings.require_consent_for_drilldown,
-    },
-    warnings: cohort.warnings,
+      projectsCount: ls?.projects.length ?? 0,
+      assignmentsTotal: ls?.assignments.length ?? 0,
+      assignmentsCompleted: completed,
+      achievementsCount: ls?.achievements.length ?? 0,
+    };
   });
+
+  const mergedStudents =
+    page === 1
+      ? [
+          ...mappedPaginated,
+          ...extraLocal.map((ls) => {
+            const completed = ls.assignments.filter((a) => a.status === 'completed').length;
+            return {
+              id: ls.id,
+              fullName: ls.fullName,
+              email: ls.email,
+              studentId: ls.id.slice(0, 12),
+              studentIdNumber: null,
+              department: ls.branch,
+              departmentId: null,
+              batch: '2026 Batch',
+              course: 'B.E.',
+              graduationYear: 2026,
+              cgpa: ls.cgpa,
+              targetRole: ls.targetRole,
+              profileCompletion: ls.profileCompletion,
+              verificationStatus: 'Unverified',
+              assessmentCount: 0,
+              avgAssessmentScore: null,
+              interviewCount: 0,
+              readinessScore: 65,
+              readiness: { score: 65, category: 'moderately_prepared', coverage: 60 },
+              readinessCoverage: 60,
+              readinessCategory: 'moderately_prepared',
+              lastActivityAt: ls.updatedAt,
+              hasConsent: true,
+              flags: [],
+              isActive: true,
+              projectsCount: ls.projects.length,
+              assignmentsTotal: ls.assignments.length,
+              assignmentsCompleted: completed,
+              achievementsCount: ls.achievements.length,
+            };
+          }),
+        ]
+      : mappedPaginated;
+
+  return NextResponse.json(
+    {
+      dataSource: 'live',
+      generatedAt: new Date().toISOString(),
+      filters,
+      filterOptions,
+      students: mergedStudents,
+      pendingRoster,
+      total: total + extraLocal.length,
+      page,
+      pageSize,
+      scope: {
+        role: context.role,
+        departmentId: scopeDept || null,
+        consentRequired: cohort.settings.require_consent_for_drilldown,
+      },
+      warnings: cohort.warnings,
+    },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
 }

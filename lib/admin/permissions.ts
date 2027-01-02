@@ -11,6 +11,7 @@ export const STAFF_ROLES: StaffRole[] = [
   'super_admin',
   'institution_admin',
   'tpo',
+  'dpo',
   'department_coordinator',
   'faculty',
 ];
@@ -57,6 +58,20 @@ export const DEFAULT_ROLE_SCOPES: Record<AdminRole, Record<Permission, Permissio
     'reports.export': 'organization',
     'knowledge.read': 'organization',
     'knowledge.manage': 'organization',
+  }),
+  dpo: scopes({
+    'institution.settings.read': 'organization',
+    'students.read': 'organization',
+    'students.write': 'organization',
+    'analytics.read': 'organization',
+    'skillgaps.read': 'organization',
+    'import.execute': 'organization',
+    'consent.read': 'organization',
+    'assessments.manage': 'organization',
+    'audit.read': 'organization',
+    'users.read': 'organization',
+    'reports.export': 'organization',
+    'knowledge.read': 'organization',
   }),
   department_coordinator: scopes({
     'students.read': 'department',
@@ -125,6 +140,11 @@ export const ROLE_META: Record<AdminRole, { label: string; description: string; 
     label: 'TPO',
     description: 'Placement operations, student management, imports and analytics.',
     tone: 'sky',
+  },
+  dpo: {
+    label: 'DPO',
+    description: 'Department Placement Officer managing eligibility, readiness and analytics.',
+    tone: 'indigo',
   },
   department_coordinator: {
     label: 'Department Coordinator',

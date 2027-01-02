@@ -1,13 +1,14 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { 
-  CheckCircle2, MapPin, Phone, Mail, Globe, Upload,
-  ExternalLink, Code2, Briefcase, GraduationCap, Award,
-  Sparkles, Edit3, X, Building2, Check, Target, ChevronRight
+  CheckCircle2, MapPin, Phone, Mail, Upload,
+  Briefcase, GraduationCap, Award,
+  Sparkles, Edit3, X, Target, FolderGit2, Trash2, Plus, BookOpen
 } from 'lucide-react';
 import Link from 'next/link';
 import { useProfileStore } from '@/store/useProfileStore';
+import { useRealtimeSync } from '@/lib/realtime/useRealtimeSync';
 
 function VerifiedBadge() {
   return (
@@ -17,10 +18,20 @@ function VerifiedBadge() {
   );
 }
 
-function SkillPill({ name, verified }: { name: string; verified?: boolean }) {
+function SkillPill({ name, verified, onRemove }: { name: string; verified?: boolean; onRemove?: () => void }) {
   return (
     <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900 dark:bg-slate-800 text-white text-[10px] font-bold shadow-sm">
       {name} {verified && <CheckCircle2 className="h-3 w-3 text-emerald-400" />}
+      {onRemove && (
+        <button
+          type="button"
+          onClick={onRemove}
+          aria-label={`Remove skill ${name}`}
+          className="ml-0.5 text-slate-400 hover:text-rose-300"
+        >
+          <X className="h-3 w-3" />
+        </button>
+      )}
     </div>
   );
 }
@@ -36,7 +47,24 @@ const BRANCHES = [
 ];
 
 export default function ProfilePage() {
-  const { profile, skills, education, projects, experiences, certifications, updateProfile, addSkill } = useProfileStore();
+  const {
+    profile,
+    skills,
+    projects,
+    weeklyAssignments,
+    updateProfile,
+    addSkill,
+    removeSkill,
+    addProject,
+    updateProject,
+    removeProject,
+    addAchievement,
+    removeAchievement,
+    addAssignment,
+    updateAssignment,
+    removeAssignment,
+    syncWithSupabase,
+  } = useProfileStore();
 
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editName, setEditName] = useState(profile.fullName || '');
@@ -47,6 +75,45 @@ export default function ProfilePage() {
   const [editPhone, setEditPhone] = useState(profile.phone || '');
   const [editLocation, setEditLocation] = useState(profile.location || 'Shivamogga, India');
   const [newSkillName, setNewSkillName] = useState('');
+
+  // Project CRUD state
+  const [projTitle, setProjTitle] = useState('');
+  const [projDesc, setProjDesc] = useState('');
+  const [projTech, setProjTech] = useState('');
+  const [editingProjId, setEditingProjId] = useState<string | null>(null);
+
+  // Weekly Assignment CRUD state
+  const [assignTitle, setAssignTitle] = useState('');
+  const [assignWeek, setAssignWeek] = useState(1);
+  const [assignDesc, setAssignDesc] = useState('');
+
+  // Achievement CRUD state
+  const [achTitle, setAchTitle] = useState('');
+  const [achIssuer, setAchIssuer] = useState('');
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEditName(profile.fullName || '');
+    setEditBranch(profile.branch || 'Computer Science & Engineering');
+    setEditYear(profile.year || 4);
+    setEditCgpa(profile.cgpa ? String(profile.cgpa) : '8.5');
+    setEditTargetRole(profile.targetRole || 'Software Developer');
+    setEditPhone(profile.phone || '');
+    setEditLocation(profile.location || 'Shivamogga, India');
+  }, [profile]);
+
+  const handleRealtimeProfileSync = useCallback(async () => {
+    await syncWithSupabase();
+  }, [syncWithSupabase]);
+
+  useRealtimeSync({
+    channelKey: 'student-profile',
+    tables: ['profiles', 'projects', 'weekly_assignments', 'skills', 'certifications'],
+    topics: ['profile', 'projects', 'assignments', 'all'],
+    onSync: handleRealtimeProfileSync,
+    fallbackIntervalMs: 3000,
+    debounceMs: 300,
+  });
 
   const initials = (profile.fullName || 'Student User')
     .split(' ')
@@ -64,16 +131,21 @@ export default function ProfilePage() {
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    await updateProfile({
-      fullName: editName,
-      branch: editBranch,
-      year: Number(editYear),
-      cgpa: parseFloat(editCgpa) || 8.0,
-      targetRole: editTargetRole,
-      phone: editPhone,
-      location: editLocation,
-    });
-    setIsEditModalOpen(false);
+    try {
+      await updateProfile({
+        fullName: editName.trim() || profile.fullName || 'Student',
+        branch: editBranch,
+        year: Number(editYear),
+        cgpa: parseFloat(editCgpa) || 8.0,
+        targetRole: editTargetRole.trim() || 'Software Developer',
+        phone: editPhone,
+        location: editLocation,
+      });
+      setStatusMessage('Profile changes saved and synced.');
+      setIsEditModalOpen(false);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Failed to save profile changes');
+    }
   };
 
   const handleAddQuickSkill = async (e: React.KeyboardEvent) => {
@@ -87,6 +159,69 @@ export default function ProfilePage() {
       });
       setNewSkillName('');
     }
+  };
+
+  const handleSaveProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!projTitle.trim() || !projDesc.trim()) return;
+    const techList = projTech
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+    try {
+      if (editingProjId) {
+        await updateProject(editingProjId, {
+          title: projTitle.trim(),
+          description: projDesc.trim(),
+          techStack: techList,
+        });
+        setStatusMessage('Project updated and synced.');
+      } else {
+        await addProject({
+          title: projTitle.trim(),
+          description: projDesc.trim(),
+          techStack: techList,
+          verificationStatus: 'Unverified',
+        });
+        setStatusMessage('Project added and synced.');
+      }
+      setProjTitle('');
+      setProjDesc('');
+      setProjTech('');
+      setEditingProjId(null);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Project save failed');
+    }
+  };
+
+  const handleAddAssignment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!assignTitle.trim()) return;
+    try {
+      await addAssignment({
+        weekNumber: Number(assignWeek) || 1,
+        title: assignTitle.trim(),
+        description: assignDesc.trim(),
+        module: profile.targetRole || 'General',
+      });
+      setAssignTitle('');
+      setAssignDesc('');
+      setStatusMessage('Weekly assignment added and synced.');
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Failed to create weekly assignment');
+    }
+  };
+
+  const handleAddAchievement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!achTitle.trim()) return;
+    await addAchievement({
+      title: achTitle.trim(),
+      issuer: achIssuer.trim() || undefined,
+    });
+    setAchTitle('');
+    setAchIssuer('');
+    setStatusMessage('Achievement saved and synced.');
   };
 
   return (
@@ -231,7 +366,7 @@ export default function ProfilePage() {
                 <h3 className="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-3">TECHNICAL & LANGUAGES</h3>
                 <div className="flex flex-wrap gap-2">
                   {technicalSkills.map((s) => (
-                    <SkillPill key={s.id} name={s.name} verified={s.verificationStatus === 'Verified'} />
+                    <SkillPill key={s.id} name={s.name} verified={s.verificationStatus === 'Verified'} onRemove={() => removeSkill(s.id)} />
                   ))}
                 </div>
               </div>
@@ -299,6 +434,250 @@ export default function ProfilePage() {
             </div>
           </div>
         </div>
+      </div>
+
+      {statusMessage && (
+        <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs font-bold text-blue-800 flex items-center justify-between">
+          <span>{statusMessage}</span>
+          <button type="button" onClick={() => setStatusMessage(null)} className="text-blue-600 hover:underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Projects Section (Full CRUD synced across Admin / DPO / Faculty) */}
+      <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 sm:p-8 space-y-5">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+          <h2 className="text-base font-black text-slate-900 flex items-center gap-2">
+            <FolderGit2 className="h-5 w-5 text-violet-600" /> Projects Portfolio ({projects.length})
+          </h2>
+        </div>
+
+        <form onSubmit={handleSaveProject} className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <input
+            type="text"
+            value={projTitle}
+            onChange={(e) => setProjTitle(e.target.value)}
+            placeholder="Project title..."
+            required
+            className="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-slate-900 font-medium"
+          />
+          <input
+            type="text"
+            value={projDesc}
+            onChange={(e) => setProjDesc(e.target.value)}
+            placeholder="Short summary..."
+            required
+            className="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-slate-900 font-medium"
+          />
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={projTech}
+              onChange={(e) => setProjTech(e.target.value)}
+              placeholder="Tech (React, Node)"
+              className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-slate-900 font-medium"
+            />
+            <button
+              type="submit"
+              className="px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold inline-flex items-center gap-1 shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {editingProjId ? 'Update' : 'Add'}
+            </button>
+          </div>
+        </form>
+
+        {projects.length === 0 ? (
+          <p className="text-xs text-slate-500">No projects added yet.</p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {projects.map((p) => (
+              <div key={p.id} className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-900">{p.title}</h3>
+                    <p className="text-xs text-slate-600 mt-0.5">{p.description}</p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingProjId(p.id);
+                        setProjTitle(p.title);
+                        setProjDesc(p.description);
+                        setProjTech((p.techStack || []).join(', '));
+                      }}
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-white"
+                      aria-label={`Edit ${p.title}`}
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeProject(p.id)}
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-white"
+                      aria-label={`Delete ${p.title}`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+                {Array.isArray(p.techStack) && p.techStack.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {p.techStack.map((t) => (
+                      <span key={t} className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-bold text-slate-700">
+                        {t}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Weekly Assignments Section */}
+      <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 sm:p-8 space-y-5">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+          <h2 className="text-base font-black text-slate-900 flex items-center gap-2">
+            <BookOpen className="h-5 w-5 text-amber-600" /> Weekly Assignments ({weeklyAssignments.length})
+          </h2>
+          <span className="text-xs font-bold text-emerald-600">
+            {weeklyAssignments.filter((a) => a.status === 'completed').length} / {weeklyAssignments.length} Completed
+          </span>
+        </div>
+
+        <form onSubmit={handleAddAssignment} className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+          <input
+            type="number"
+            min={1}
+            max={52}
+            value={assignWeek}
+            onChange={(e) => setAssignWeek(Number(e.target.value))}
+            placeholder="Week #"
+            className="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-slate-900 font-bold"
+          />
+          <input
+            type="text"
+            value={assignTitle}
+            onChange={(e) => setAssignTitle(e.target.value)}
+            placeholder="Assignment title..."
+            required
+            className="md:col-span-2 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-slate-900 font-medium"
+          />
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={assignDesc}
+              onChange={(e) => setAssignDesc(e.target.value)}
+              placeholder="Notes (optional)"
+              className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-slate-900 font-medium"
+            />
+            <button
+              type="submit"
+              className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold inline-flex items-center gap-1 shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" /> Add
+            </button>
+          </div>
+        </form>
+
+        {weeklyAssignments.length === 0 ? (
+          <p className="text-xs text-slate-500">No weekly assignments logged yet.</p>
+        ) : (
+          <div className="space-y-2.5">
+            {weeklyAssignments.map((a) => (
+              <div key={a.id} className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-extrabold text-slate-900">
+                    Week {a.weekNumber}: {a.title}
+                  </div>
+                  {a.description && <p className="text-[11px] text-slate-500">{a.description}</p>}
+                </div>
+                <div className="flex items-center gap-2">
+                  <select
+                    value={a.status}
+                    onChange={(e) =>
+                      updateAssignment(a.id, { status: e.target.value as 'pending' | 'in_progress' | 'completed' })
+                    }
+                    aria-label={`Status for ${a.title}`}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700"
+                  >
+                    <option value="pending">Pending</option>
+                    <option value="in_progress">In Progress</option>
+                    <option value="completed">Completed</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => removeAssignment(a.id)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-white"
+                    aria-label={`Delete ${a.title}`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Achievements Section */}
+      <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 sm:p-8 space-y-5">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+          <h2 className="text-base font-black text-slate-900 flex items-center gap-2">
+            <Award className="h-5 w-5 text-emerald-600" /> Achievements ({(profile.achievements || []).length})
+          </h2>
+        </div>
+
+        <form onSubmit={handleAddAchievement} className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <input
+            type="text"
+            value={achTitle}
+            onChange={(e) => setAchTitle(e.target.value)}
+            placeholder="Achievement title (e.g. SIH Finalist)..."
+            required
+            className="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-slate-900 font-medium"
+          />
+          <input
+            type="text"
+            value={achIssuer}
+            onChange={(e) => setAchIssuer(e.target.value)}
+            placeholder="Organization / Issuer..."
+            className="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-slate-900 font-medium"
+          />
+          <button
+            type="submit"
+            className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center justify-center gap-1"
+          >
+            <Plus className="h-3.5 w-3.5" /> Add Achievement
+          </button>
+        </form>
+
+        {(profile.achievements || []).length === 0 ? (
+          <p className="text-xs text-slate-500">No achievements added yet.</p>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {(profile.achievements || []).map((ach) => (
+              <div key={ach.id} className="rounded-2xl border border-emerald-200 bg-emerald-50/40 px-4 py-3 flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-extrabold text-slate-900">{ach.title}</div>
+                  {ach.issuer && <div className="text-[11px] text-slate-500">{ach.issuer}</div>}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => removeAchievement(ach.id)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-white"
+                  aria-label={`Remove ${ach.title}`}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Edit Profile Modal */}

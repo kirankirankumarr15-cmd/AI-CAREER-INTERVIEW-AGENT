@@ -4,6 +4,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { clientLogout } from '@/lib/auth/logout';
+import { StudentHeartbeat } from '@/components/layout/StudentHeartbeat';
 import {
   LayoutDashboard,
   Users,
@@ -97,6 +98,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col md:flex-row">
+      <StudentHeartbeat />
       {/* Mobile Header */}
       <div className="md:hidden flex items-center justify-between p-4 bg-white border-b border-slate-200">
         <div className="flex items-center gap-2">
@@ -197,7 +199,10 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             </Link>
             <button
               type="button"
-              onClick={() => clientLogout()}
+              onClick={async () => {
+                await clientLogout();
+                router.replace('/login');
+              }}
               title="Log out"
               aria-label="Log out"
               className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors shrink-0"

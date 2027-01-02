@@ -1,6 +1,28 @@
 export type VerificationStatus = 'Verified' | 'Unverified' | 'Needs Review';
 
-export type UserRole = 'student' | 'tpo' | 'admin';
+export type UserRole = 'student' | 'faculty' | 'dpo' | 'tpo' | 'admin';
+
+export interface AchievementItem {
+  id: string;
+  title: string;
+  issuer?: string;
+  date?: string;
+  description?: string;
+}
+
+export interface WeeklyAssignmentItem {
+  id: string;
+  userId?: string;
+  weekNumber: number;
+  title: string;
+  description?: string;
+  module?: string;
+  dueDate?: string | null;
+  status: 'pending' | 'in_progress' | 'completed';
+  score?: number | null;
+  completedAt?: string | null;
+  updatedAt?: string;
+}
 
 export interface StudentProfile {
   id: string;
@@ -23,6 +45,7 @@ export interface StudentProfile {
   targetCompanies: string[];
   preferredLocations: string[];
   skills?: string[];
+  achievements?: AchievementItem[];
   readinessScore: number;
   profileCompletionPercentage?: number;
   verificationStatus: VerificationStatus;
@@ -217,6 +240,7 @@ export interface LearningTopic {
 
 export interface UserProgressData {
   skills?: string[];
+  achievements?: AchievementItem[];
   readinessScore: number;
   questionsSolved: number;
   interviewsCompleted: number;

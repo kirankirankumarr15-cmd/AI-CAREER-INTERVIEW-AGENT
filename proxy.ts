@@ -3,6 +3,9 @@ import { type NextRequest, NextResponse } from 'next/server';
 
 const PROTECTED_PATHS = [
   '/admin',
+  '/tpo',
+  '/dpo',
+  '/faculty',
   '/dashboard',
   '/profile',
   '/documents',

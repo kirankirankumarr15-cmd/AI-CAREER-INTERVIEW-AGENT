@@ -29,14 +29,18 @@ export async function getAuthenticatedUser(): Promise<AuthUserInfo | null> {
     const userIdCookie = cookieStore.get('careerpilot_user_id')?.value;
     const userEmailCookie = cookieStore.get('careerpilot_user_email')?.value;
     const userRoleCookie = cookieStore.get('careerpilot_user_role')?.value;
+    const userNameCookie = cookieStore.get('careerpilot_user_name')?.value;
 
     if (userIdCookie) {
       const email = userEmailCookie ? decodeURIComponent(userEmailCookie) : '';
+      const fullName = userNameCookie
+        ? decodeURIComponent(userNameCookie)
+        : (email ? email.split('@')[0] : 'Student');
       return {
         id: decodeURIComponent(userIdCookie),
         email,
         role: userRoleCookie ? decodeURIComponent(userRoleCookie) : 'student',
-        fullName: email ? email.split('@')[0] : 'Student',
+        fullName,
       };
     }
   } catch {}

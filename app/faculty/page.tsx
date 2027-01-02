@@ -14,6 +14,8 @@ import {
   Send,
   X,
 } from 'lucide-react';
+import { StudentHeartbeat } from '@/components/layout/StudentHeartbeat';
+import { useRealtimeSync } from '@/lib/realtime/useRealtimeSync';
 
 interface LiveStudent {
   id: string;
@@ -27,6 +29,11 @@ interface LiveStudent {
   timeTodayMinutes: number;
   lastScore: number | null;
   readinessScore: number;
+  projectCount?: number;
+  projects?: Array<{ id: string; title: string; techStack?: string[]; verificationStatus?: string }>;
+  assignmentTotal?: number;
+  assignmentCompleted?: number;
+  weeklyAssignments?: Array<{ id: string; weekNumber: number; title: string; status: string }>;
   recentEvents: Array<{ id: string; module: string; action: string; score: number | null; created_at: string }>;
 }
 
@@ -72,9 +79,16 @@ export default function FacultyLiveDashboardPage() {
 
   useEffect(() => {
     loadLive();
-    const timer = setInterval(loadLive, 15_000);
-    return () => clearInterval(timer);
   }, [loadLive]);
+
+  useRealtimeSync({
+    channelKey: 'faculty-live',
+    tables: ['profiles', 'projects', 'weekly_assignments', 'student_presence', 'user_sessions', 'student_activity_events'],
+    topics: ['all'],
+    onSync: loadLive,
+    fallbackIntervalMs: 2500,
+    debounceMs: 300,
+  });
 
   const filtered = students.filter((s) => {
     const q = search.toLowerCase();
@@ -122,6 +136,7 @@ export default function FacultyLiveDashboardPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 p-4 md:p-8">
+      <StudentHeartbeat />
       <div className="max-w-7xl mx-auto space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
           <div>
@@ -231,7 +246,8 @@ export default function FacultyLiveDashboardPage() {
                     <th className="px-4 py-3">Department</th>
                     <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3">Current Module</th>
-                    <th className="px-4 py-3">Time Today</th>
+                    <th className="px-4 py-3">Projects</th>
+                    <th className="px-4 py-3">Assignments</th>
                     <th className="px-4 py-3">Last Score</th>
                   </tr>
                 </thead>
@@ -259,7 +275,10 @@ export default function FacultyLiveDashboardPage() {
                         </span>
                       </td>
                       <td className="px-4 py-3 text-slate-700 dark:text-slate-200">{s.currentModule}</td>
-                      <td className="px-4 py-3 text-slate-600 dark:text-slate-300">{s.timeTodayMinutes} min</td>
+                      <td className="px-4 py-3 font-bold text-violet-600">{s.projectCount ?? 0}</td>
+                      <td className="px-4 py-3 font-bold text-amber-600">
+                        {s.assignmentCompleted ?? 0}/{s.assignmentTotal ?? 0}
+                      </td>
                       <td className="px-4 py-3 font-bold text-blue-600">
                         {s.lastScore != null ? `${s.lastScore}%` : '—'}
                       </td>
@@ -293,6 +312,23 @@ export default function FacultyLiveDashboardPage() {
                 <button type="button" onClick={() => setSelectedStudent(null)} className="p-1.5 rounded-lg">
                   <X className="h-4 w-4" />
                 </button>
+              </div>
+
+              <div className="space-y-2">
+                <h3 className="text-xs font-extrabold uppercase text-slate-500">
+                  Projects ({selectedStudent.projectCount ?? 0}) &amp; Weekly Assignments ({selectedStudent.assignmentCompleted ?? 0}/{selectedStudent.assignmentTotal ?? 0})
+                </h3>
+                {(selectedStudent.projects || []).map((p) => (
+                  <div key={p.id} className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 text-xs">
+                    <div className="font-bold text-slate-800 dark:text-slate-100">{p.title}</div>
+                  </div>
+                ))}
+                {(selectedStudent.weeklyAssignments || []).map((a) => (
+                  <div key={a.id} className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 text-xs flex justify-between">
+                    <span className="font-semibold">W{a.weekNumber}: {a.title}</span>
+                    <span className="uppercase text-[10px] font-black text-blue-600">{a.status}</span>
+                  </div>
+                ))}
               </div>
 
               <div className="space-y-2">

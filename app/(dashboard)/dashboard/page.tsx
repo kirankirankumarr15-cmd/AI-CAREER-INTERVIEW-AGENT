@@ -9,11 +9,26 @@ import Link from 'next/link';
 import { motion } from 'framer-motion';
 import { useProfileStore } from '@/store/useProfileStore';
 import { usePracticeStore } from '@/store/usePracticeStore';
+import { useProgressStore } from '@/store/useProgressStore';
+import { useRealtimeSync } from '@/lib/realtime/useRealtimeSync';
 import { fadeInUp, staggerContainer } from '@/lib/motion';
 
 export default function DashboardPage() {
-  const { profile } = useProfileStore();
+  const { profile, syncWithSupabase } = useProfileStore();
   const { totalSolved } = usePracticeStore();
+  const syncProgress = useProgressStore((state) => state.syncWithSupabase);
+
+  useRealtimeSync({
+    channelKey: 'student-dashboard',
+    tables: ['profiles', 'projects', 'weekly_assignments', 'skills', 'certifications', 'assessment_attempts', 'interview_sessions'],
+    topics: ['profile', 'projects', 'assignments', 'all'],
+    onSync: async () => {
+      await Promise.all([syncWithSupabase(), syncProgress()]);
+    },
+    fallbackIntervalMs: 3000,
+    debounceMs: 350,
+  });
+
   const firstName = profile.fullName ? profile.fullName.split(' ')[0] : 'Student';
 
   return (

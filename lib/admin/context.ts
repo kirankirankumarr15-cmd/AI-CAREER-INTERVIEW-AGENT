@@ -32,10 +32,11 @@ async function buildDevFallback(): Promise<AdminContextResult> {
   const hasDemoSession = cookieStore.get('careerpilot_session')?.value === 'active';
   const hasStaffDemo = cookieStore.getAll().some((c) => c.name === 'careerpilot_staff_demo');
   const cookieRole = cookieStore.get('careerpilot_user_role')?.value?.toLowerCase() ?? '';
-  const isFacultyCookie = hasDemoSession && ['faculty', 'hod', 'tpo', 'admin', 'institution_admin'].includes(cookieRole);
+  const isFacultyCookie = hasDemoSession && ['faculty', 'hod', 'dpo', 'tpo', 'admin', 'institution_admin'].includes(cookieRole);
 
   if (isFacultyCookie) {
-    const { permissions, scopes } = buildPermissions('institution_admin');
+    const resolvedRole = normalizeAdminRole(cookieRole === 'hod' ? 'dpo' : cookieRole);
+    const { permissions, scopes } = buildPermissions(resolvedRole === 'student' ? 'institution_admin' : resolvedRole);
     const userId = decodeURIComponent(cookieStore.get('careerpilot_user_id')?.value || 'faculty_user');
     const email = decodeURIComponent(cookieStore.get('careerpilot_user_email')?.value || 'faculty@pesitm.edu.in');
     const fullName = decodeURIComponent(cookieStore.get('careerpilot_user_name')?.value || 'Faculty / TPO');
@@ -44,7 +45,7 @@ async function buildDevFallback(): Promise<AdminContextResult> {
         userId,
         email,
         fullName,
-        role: 'institution_admin',
+        role: resolvedRole,
         organizationId: DEV_ORG_ID,
         organizationName: 'PESITM Shivamogga',
         organizationCode: 'PESITM',
@@ -57,6 +58,10 @@ async function buildDevFallback(): Promise<AdminContextResult> {
       },
       error: null,
     };
+  }
+
+  if (hasDemoSession && cookieRole === 'student') {
+    return fail('forbidden', 'Administrative or Staff role required.');
   }
 
   if (process.env.NODE_ENV === 'production' || !hasDemoSession || !hasStaffDemo) {
@@ -87,7 +92,7 @@ async function buildDevFallback(): Promise<AdminContextResult> {
 function orderMemberRows(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
   return [...rows].sort((a, b) => {
     const rank = (r: Record<string, unknown>) =>
-      ['super_admin', 'institution_admin', 'admin', 'tpo', 'department_coordinator', 'faculty'].includes(
+      ['super_admin', 'institution_admin', 'admin', 'tpo', 'dpo', 'department_coordinator', 'faculty'].includes(
         String(r.role || '')
       )
         ? 0
